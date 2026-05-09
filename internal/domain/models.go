@@ -31,9 +31,11 @@ type VacancyUpsert struct {
 	PublishedAt *time.Time
 	CreatedAt   *time.Time
 	Archived    bool
-	Raw         []byte
-	Skills      []string
-	LanguageIDs []int32
+	// LastSeenOpenFetchAt set by fetcher when vacancy appears in search results; nil = leave DB column unchanged on upsert.
+	LastSeenOpenFetchAt *time.Time
+	Raw                 []byte
+	Skills              []string
+	LanguageIDs         []int32
 }
 
 type TrendPoint struct {

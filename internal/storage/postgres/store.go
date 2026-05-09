@@ -76,13 +76,18 @@ func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error
 	if len(v.Raw) == 0 {
 		raw = []byte("{}")
 	}
+	var lastSeen any
+	if v.LastSeenOpenFetchAt != nil {
+		lastSeen = *v.LastSeenOpenFetchAt
+	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO vacancies (
 			id, source, external_id, name, employer_id, area_id, experience, employment, schedule,
 			salary_from, salary_to, salary_currency, salary_gross,
-			published_at, created_at, archived, raw, url, company_name, location, description, conditions, fetched_at, updated_at
+			published_at, created_at, archived, raw, url, company_name, location, description, conditions,
+			last_seen_open_fetch_at, fetched_at, updated_at
 		) VALUES (
-			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21,$22, now(), now()
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21,$22,$23, now(), now()
 		)
 		ON CONFLICT (id) DO UPDATE SET
 			source = EXCLUDED.source,
@@ -106,10 +111,12 @@ func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error
 			created_at = EXCLUDED.created_at,
 			archived = EXCLUDED.archived,
 			raw = EXCLUDED.raw,
+			last_seen_open_fetch_at = COALESCE(EXCLUDED.last_seen_open_fetch_at, vacancies.last_seen_open_fetch_at),
 			updated_at = now()`,
 		v.ID, sourceOrDefault(v.Source), externalIDOrDefault(v.ExternalID, v.ID), v.Name, v.EmployerID, v.AreaID, nullStr(v.Experience), nullStr(v.Employment), nullStr(v.Schedule),
 		v.SalaryFrom, v.SalaryTo, nullStr(v.SalaryCur), v.SalaryGross,
 		v.PublishedAt, v.CreatedAt, v.Archived, raw, nullStr(v.URL), nullStr(v.CompanyName), nullStr(v.Location), nullStr(v.Description), nullStr(v.Conditions),
+		lastSeen,
 	)
 	if err != nil {
 		return err
@@ -134,6 +141,23 @@ func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// ArchiveVacanciesNotSeenInFetcherRun marks vacancies closed when they were seen in an earlier fetcher run
+// but did not appear in the current run's aggregated search results for this source.
+func (s *Store) ArchiveVacanciesNotSeenInFetcherRun(ctx context.Context, source string, runStarted time.Time) (int64, error) {
+	t := runStarted.UTC().Truncate(time.Second)
+	cmd, err := s.pool.Exec(ctx, `
+		UPDATE vacancies SET archived = true, updated_at = now()
+		WHERE source = $1
+		  AND NOT archived
+		  AND last_seen_open_fetch_at IS NOT NULL
+		  AND last_seen_open_fetch_at < $2`,
+		source, t)
+	if err != nil {
+		return 0, err
+	}
+	return cmd.RowsAffected(), nil
 }
 
 func sourceOrDefault(source string) string {

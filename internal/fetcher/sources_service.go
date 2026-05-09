@@ -29,17 +29,25 @@ func (s *SourcesService) RunDay(ctx context.Context, day time.Time, langs []doma
 	}
 	start := day.UTC().Truncate(24 * time.Hour)
 	end := start.Add(24 * time.Hour)
+	runStarted := time.Now().UTC().Truncate(time.Second)
 	for _, src := range s.Sources {
 		for _, lang := range langs {
-			if err := s.fetchLanguage(ctx, src, lang, start, end); err != nil {
+			if err := s.fetchLanguage(ctx, src, lang, start, end, runStarted); err != nil {
 				return err
 			}
+		}
+		n, err := s.Store.ArchiveVacanciesNotSeenInFetcherRun(ctx, src.Name(), runStarted)
+		if err != nil {
+			return fmt.Errorf("%s: archive missing vacancies: %w", src.Name(), err)
+		}
+		if n > 0 {
+			metrics.VacanciesArchivedByFetcher.WithLabelValues(src.Name()).Add(float64(n))
 		}
 	}
 	return nil
 }
 
-func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, lang domain.Language, from, to time.Time) error {
+func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, lang domain.Language, from, to time.Time, runStarted time.Time) error {
 	page := 1
 	if src.Name() == "superjob" {
 		page = 0
@@ -67,7 +75,7 @@ func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, 
 					return err
 				}
 			}
-			if err := s.Store.UpsertVacancy(ctx, toUpsert(v, lang.ID)); err != nil {
+			if err := s.Store.UpsertVacancy(ctx, toUpsert(v, lang.ID, runStarted)); err != nil {
 				return err
 			}
 			_ = s.Store.InsertSnapshot(ctx, sources.StableID(v.Source, v.ExternalID), time.Now().UTC().Truncate(24*time.Hour), "active", salaryMid(v))
@@ -81,26 +89,28 @@ func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, 
 	return nil
 }
 
-func toUpsert(v sources.Vacancy, languageID int32) domain.VacancyUpsert {
+func toUpsert(v sources.Vacancy, languageID int32, runStarted time.Time) domain.VacancyUpsert {
 	raw := sources.RawOrObject(v.Raw)
+	rs := runStarted.UTC().Truncate(time.Second)
 	return domain.VacancyUpsert{
-		ID:          sources.StableID(v.Source, v.ExternalID),
-		Source:      v.Source,
-		ExternalID:  v.ExternalID,
-		Name:        v.Title,
-		URL:         v.URL,
-		CompanyName: v.Company,
-		Location:    v.Location,
-		Description: v.Description,
-		Conditions:  v.Conditions,
-		SalaryFrom:  v.SalaryFrom,
-		SalaryTo:    v.SalaryTo,
-		SalaryCur:   strings.ToUpper(v.Currency),
-		PublishedAt: v.PublishedAt,
-		Archived:    false,
-		Raw:         raw,
-		Skills:      v.Skills,
-		LanguageIDs: []int32{languageID},
+		ID:                  sources.StableID(v.Source, v.ExternalID),
+		Source:              v.Source,
+		ExternalID:          v.ExternalID,
+		Name:                v.Title,
+		URL:                 v.URL,
+		CompanyName:         v.Company,
+		Location:            v.Location,
+		Description:         v.Description,
+		Conditions:          v.Conditions,
+		SalaryFrom:          v.SalaryFrom,
+		SalaryTo:            v.SalaryTo,
+		SalaryCur:           strings.ToUpper(v.Currency),
+		PublishedAt:         v.PublishedAt,
+		Archived:            false,
+		LastSeenOpenFetchAt: &rs,
+		Raw:                 raw,
+		Skills:              v.Skills,
+		LanguageIDs:         []int32{languageID},
 	}
 }
 

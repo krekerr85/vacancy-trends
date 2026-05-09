@@ -28,6 +28,13 @@ var (
 		},
 		[]string{"language"},
 	)
+	VacanciesArchivedByFetcher = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "vacancies_archived_by_fetcher_total",
+			Help: "Vacancies marked archived after disappearing from fetcher search results",
+		},
+		[]string{"source"},
+	)
 	VacanciesDetailed = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "vacancies_detailed_total",
