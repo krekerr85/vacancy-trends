@@ -1,0 +1,11 @@
+groups:
+  - name: hhru-parser
+    rules:
+      - alert: HhApiHighErrorRate
+        expr: |
+          sum(rate(hh_requests_total{status=~"5.."}[5m])) / sum(rate(hh_requests_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: High HH API error rate

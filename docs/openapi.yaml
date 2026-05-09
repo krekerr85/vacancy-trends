@@ -1,0 +1,87 @@
+openapi: 3.0.3
+info:
+  title: hhru-parser API
+  version: "1.0.0"
+servers:
+  - url: http://localhost:8080
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: ok
+  /api/v1/languages:
+    get:
+      summary: List languages
+      responses:
+        "200":
+          description: Languages
+  /api/v1/trends/count:
+    get:
+      parameters:
+        - in: query
+          name: language
+          schema:
+            type: string
+        - in: query
+          name: from
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: to
+          schema:
+            type: string
+            format: date
+      summary: Trend of vacancy counts
+      responses:
+        "200":
+          description: Trend points
+  /api/v1/trends/salary:
+    get:
+      parameters:
+        - in: query
+          name: language
+          schema:
+            type: string
+        - in: query
+          name: from
+          schema:
+            type: string
+        - in: query
+          name: to
+          schema:
+            type: string
+            format: date
+      summary: Median salary trend (RUB rows if present)
+      responses:
+        "200":
+          description: Trend points
+  /api/v1/skills/top:
+    get:
+      parameters:
+        - in: query
+          name: language
+          schema:
+            type: string
+        - in: query
+          name: date
+          schema:
+            type: string
+            format: date
+      summary: Top skills for a day
+      responses:
+        "200":
+          description: Skills
+  /api/v1/vacancies:
+    get:
+      parameters:
+        - in: query
+          name: language
+          schema:
+            type: string
+      summary: List vacancies
+      responses:
+        "200":
+          description: Vacancies

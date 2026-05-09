@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "hhru.fullname" . }}-detailer
+  labels:
+    {{- include "hhru.labels" . | nindent 4 }}
+    component: detailer
+spec:
+  replicas: {{ .Values.detailer.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ include "hhru.fullname" . }}-detailer
+  template:
+    metadata:
+      labels:
+        app: {{ include "hhru.fullname" . }}-detailer
+    spec:
+      {{- with .Values.global.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: detailer
+          image: "{{ .Values.global.imageRegistry }}/{{ .Values.detailer.image.repository }}:{{ .Values.detailer.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: {{ include "hhru.fullname" . }}-env
+          {{- with .Values.detailer.resources }}
+          resources: {{- toYaml . | nindent 12 }}
+          {{- end }}

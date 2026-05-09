@@ -1,0 +1,18 @@
+{
+  "title": "HHru Parser — Business (placeholders)",
+  "uid": "hhru-business",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1h",
+  "time": { "from": "now-30d", "to": "now" },
+  "panels": [
+    {
+      "type": "text",
+      "title": "Note",
+      "options": {
+        "content": "Подключите Postgres datasource и добавьте SQL-панели по таблицам daily_*."
+      },
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 0 }
+    }
+  ]
+}

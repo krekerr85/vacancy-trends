@@ -1,0 +1,19 @@
+name: CD
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  helm-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Helm chart
+        run: |
+          helm package deploy/helm/hhru --version "${GITHUB_REF_NAME#v}"
+      - name: Summary
+        run: |
+          echo "Packaged chart for tag ${GITHUB_REF_NAME}. Upload to OCI registry or attach to GitHub Release in a follow-up step."
+          echo "Example: helm upgrade --install hhru ./hhru-*.tgz -n hhru --create-namespace -f deploy/helm/hhru/values-prod.yaml"

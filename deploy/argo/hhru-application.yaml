@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: hhru-parser
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/example/hhru-parser.git
+    targetRevision: main
+    path: deploy/helm/hhru
+    helm:
+      valueFiles:
+        - values-prod.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: hhru
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

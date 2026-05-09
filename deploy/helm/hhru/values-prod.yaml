@@ -1,0 +1,14 @@
+# Overrides for production — set image registry, ingress, and secrets via SealedSecrets/ExternalSecrets.
+global:
+  imageRegistry: ghcr.io/your-org
+
+ingress:
+  enabled: true
+  host: trends.example.com
+  tlsSecret: trends-tls
+
+api:
+  replicaCount: 3
+
+detailer:
+  replicaCount: 5

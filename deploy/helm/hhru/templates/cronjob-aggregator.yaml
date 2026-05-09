@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "hhru.fullname" . }}-aggregator
+  labels:
+    {{- include "hhru.labels" . | nindent 4 }}
+spec:
+  schedule: {{ quote .Values.aggregator.schedule }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 10 }}
+          {{- end }}
+          containers:
+            - name: aggregator
+              image: "{{ .Values.global.imageRegistry }}/{{ .Values.aggregator.image.repository }}:{{ .Values.aggregator.image.tag }}"
+              imagePullPolicy: IfNotPresent
+              envFrom:
+                - configMapRef:
+                    name: {{ include "hhru.fullname" . }}-env
+              {{- with .Values.aggregator.resources }}
+              resources: {{- toYaml . | nindent 14 }}
+              {{- end }}

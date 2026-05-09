@@ -1,0 +1,469 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"hhru-parser/internal/domain"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+func New(ctx context.Context, databaseURL string) (*Store, error) {
+	cfg, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	p, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{pool: p}, nil
+}
+
+func (s *Store) Close() {
+	s.pool.Close()
+}
+
+func (s *Store) ListLanguages(ctx context.Context) ([]domain.Language, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, code, display_name, search_query FROM languages WHERE code <> 'typescript' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Language
+	for rows.Next() {
+		var l domain.Language
+		if err := rows.Scan(&l.ID, &l.Code, &l.DisplayName, &l.SearchQuery); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpsertEmployer(ctx context.Context, id int64, name, url string, trusted bool) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO employers (id, name, url, trusted) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, url = COALESCE(EXCLUDED.url, employers.url), trusted = EXCLUDED.trusted`,
+		id, name, nullStr(url), trusted)
+	return err
+}
+
+func nullStr(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var raw any = v.Raw
+	if len(v.Raw) == 0 {
+		raw = []byte("{}")
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO vacancies (
+			id, source, external_id, name, employer_id, area_id, experience, employment, schedule,
+			salary_from, salary_to, salary_currency, salary_gross,
+			published_at, created_at, archived, raw, url, company_name, location, description, conditions, fetched_at, updated_at
+		) VALUES (
+			$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21,$22, now(), now()
+		)
+		ON CONFLICT (id) DO UPDATE SET
+			source = EXCLUDED.source,
+			external_id = EXCLUDED.external_id,
+			name = EXCLUDED.name,
+			url = EXCLUDED.url,
+			company_name = EXCLUDED.company_name,
+			location = EXCLUDED.location,
+			description = EXCLUDED.description,
+			conditions = EXCLUDED.conditions,
+			employer_id = EXCLUDED.employer_id,
+			area_id = EXCLUDED.area_id,
+			experience = EXCLUDED.experience,
+			employment = EXCLUDED.employment,
+			schedule = EXCLUDED.schedule,
+			salary_from = EXCLUDED.salary_from,
+			salary_to = EXCLUDED.salary_to,
+			salary_currency = EXCLUDED.salary_currency,
+			salary_gross = EXCLUDED.salary_gross,
+			published_at = EXCLUDED.published_at,
+			created_at = EXCLUDED.created_at,
+			archived = EXCLUDED.archived,
+			raw = EXCLUDED.raw,
+			updated_at = now()`,
+		v.ID, sourceOrDefault(v.Source), externalIDOrDefault(v.ExternalID, v.ID), v.Name, v.EmployerID, v.AreaID, nullStr(v.Experience), nullStr(v.Employment), nullStr(v.Schedule),
+		v.SalaryFrom, v.SalaryTo, nullStr(v.SalaryCur), v.SalaryGross,
+		v.PublishedAt, v.CreatedAt, v.Archived, raw, nullStr(v.URL), nullStr(v.CompanyName), nullStr(v.Location), nullStr(v.Description), nullStr(v.Conditions),
+	)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM vacancy_skills WHERE vacancy_id = $1`, v.ID); err != nil {
+		return err
+	}
+	for _, sk := range v.Skills {
+		if sk == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO vacancy_skills (vacancy_id, skill) VALUES ($1,$2) ON CONFLICT DO NOTHING`, v.ID, sk); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM vacancy_languages WHERE vacancy_id = $1`, v.ID); err != nil {
+		return err
+	}
+	for _, lid := range v.LanguageIDs {
+		if _, err := tx.Exec(ctx, `INSERT INTO vacancy_languages (vacancy_id, language_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, v.ID, lid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func sourceOrDefault(source string) string {
+	if source == "" {
+		return "hh"
+	}
+	return source
+}
+
+func externalIDOrDefault(externalID string, id int64) string {
+	if externalID != "" {
+		return externalID
+	}
+	return fmt.Sprintf("%d", id)
+}
+
+func (s *Store) AddVacancyLanguage(ctx context.Context, vacancyID int64, languageID int32) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO vacancy_languages (vacancy_id, language_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, vacancyID, languageID)
+	return err
+}
+
+func (s *Store) InsertSnapshot(ctx context.Context, vacancyID int64, snapshotDate time.Time, status string, salaryRubAvg *float64) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO vacancy_snapshots (vacancy_id, snapshot_date, status, salary_rub_avg)
+		VALUES ($1,$2,$3,$4)
+		ON CONFLICT (vacancy_id, snapshot_date) DO UPDATE SET
+			status = EXCLUDED.status,
+			salary_rub_avg = EXCLUDED.salary_rub_avg`,
+		vacancyID, snapshotDate, status, salaryRubAvg)
+	return err
+}
+
+func (s *Store) UpsertCurrencyRate(ctx context.Context, date time.Time, currency string, rate float64) error {
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO currency_rates (rate_date, currency, rate_to_rub) VALUES ($1,$2,$3)
+		ON CONFLICT (rate_date, currency) DO UPDATE SET rate_to_rub = EXCLUDED.rate_to_rub`,
+		date.UTC().Truncate(24*time.Hour), currency, rate)
+	return err
+}
+
+func (s *Store) GetCurrencyRate(ctx context.Context, date time.Time, currency string) (float64, error) {
+	var r float64
+	d := date.UTC().Truncate(24 * time.Hour)
+	err := s.pool.QueryRow(ctx, `SELECT rate_to_rub FROM currency_rates WHERE rate_date = $1 AND currency = $2`, d, currency).Scan(&r)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	return r, err
+}
+
+// RebuildDailyStats clears and recomputes aggregates for statDate (UTC date).
+func (s *Store) RebuildDailyStats(ctx context.Context, statDate time.Time) error {
+	d := statDate.UTC().Truncate(24 * time.Hour)
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, tbl := range []string{
+		"daily_language_counts",
+		"daily_salary_stats",
+		"daily_geo_stats",
+		"daily_skills_stats",
+		"daily_employment_stats",
+		"daily_employer_stats",
+	} {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE stat_date = $1`, tbl), d); err != nil {
+			return err
+		}
+	}
+
+	// language counts: active vacancies linked to language (by vacancy_languages), seen on stat day via snapshot not needed - use current state filtered by published_at <= end of day
+	dayEnd := d.Add(24 * time.Hour)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO daily_language_counts (stat_date, language_id, total, new_count, closed_count)
+		SELECT $1::date, vl.language_id,
+			COUNT(*) FILTER (WHERE NOT v.archived),
+			COUNT(*) FILTER (WHERE v.published_at IS NOT NULL AND v.published_at >= $1 AND v.published_at < $2),
+			COUNT(*) FILTER (WHERE v.archived)
+		FROM vacancy_languages vl
+		JOIN vacancies v ON v.id = vl.vacancy_id
+		GROUP BY vl.language_id`, d, dayEnd); err != nil {
+		return err
+	}
+
+	// salary stats per language and currency (only non-archived with salary)
+	if _, err := tx.Exec(ctx, `
+		WITH base AS (
+			SELECT vl.language_id, v.salary_currency AS currency,
+				CASE
+					WHEN v.salary_from IS NOT NULL AND v.salary_to IS NOT NULL THEN (v.salary_from + v.salary_to) / 2
+					WHEN v.salary_from IS NOT NULL THEN v.salary_from
+					WHEN v.salary_to IS NOT NULL THEN v.salary_to
+					ELSE NULL
+				END AS mid
+			FROM vacancy_languages vl
+			JOIN vacancies v ON v.id = vl.vacancy_id
+			WHERE NOT v.archived AND v.salary_currency IS NOT NULL AND v.salary_currency <> ''
+				AND (v.salary_from IS NOT NULL OR v.salary_to IS NOT NULL)
+		), agg AS (
+			SELECT language_id, currency,
+				percentile_cont(0.25) WITHIN GROUP (ORDER BY mid) AS p25,
+				percentile_cont(0.5) WITHIN GROUP (ORDER BY mid) AS p50,
+				percentile_cont(0.75) WITHIN GROUP (ORDER BY mid) AS p75,
+				AVG(mid) AS avg_salary,
+				COUNT(*)::int AS cnt
+			FROM base WHERE mid IS NOT NULL
+			GROUP BY language_id, currency
+		)
+		INSERT INTO daily_salary_stats (stat_date, language_id, currency, p25, p50, p75, avg_salary, count_with_salary)
+		SELECT $1::date, language_id, currency, p25, p50, p75, avg_salary, cnt FROM agg`, d); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO daily_geo_stats (stat_date, language_id, area_id, count)
+		SELECT $1::date, vl.language_id, v.area_id, COUNT(*)
+		FROM vacancy_languages vl
+		JOIN vacancies v ON v.id = vl.vacancy_id
+		WHERE NOT v.archived AND v.area_id IS NOT NULL
+		GROUP BY vl.language_id, v.area_id`, d); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO daily_skills_stats (stat_date, language_id, skill, count)
+		SELECT $1::date, vl.language_id, vs.skill, COUNT(*)
+		FROM vacancy_languages vl
+		JOIN vacancy_skills vs ON vs.vacancy_id = vl.vacancy_id
+		JOIN vacancies v ON v.id = vl.vacancy_id
+		WHERE NOT v.archived
+		GROUP BY vl.language_id, vs.skill`, d); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO daily_employment_stats (stat_date, language_id, experience, employment, schedule, count)
+		SELECT $1::date, vl.language_id,
+			COALESCE(v.experience,''),
+			COALESCE(v.employment,''),
+			COALESCE(v.schedule,''),
+			COUNT(*)
+		FROM vacancy_languages vl
+		JOIN vacancies v ON v.id = vl.vacancy_id
+		WHERE NOT v.archived
+		GROUP BY vl.language_id, v.experience, v.employment, v.schedule`, d); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO daily_employer_stats (stat_date, language_id, employer_id, count)
+		SELECT $1::date, vl.language_id, v.employer_id, COUNT(*)
+		FROM vacancy_languages vl
+		JOIN vacancies v ON v.id = vl.vacancy_id
+		WHERE NOT v.archived AND v.employer_id IS NOT NULL
+		GROUP BY vl.language_id, v.employer_id`, d); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (s *Store) TrendLanguageCounts(ctx context.Context, languageCode string, from, to time.Time) ([]domain.TrendPoint, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT d.stat_date::text, d.total::float8
+		FROM daily_language_counts d
+		JOIN languages l ON l.id = d.language_id
+		WHERE l.code = $1 AND d.stat_date >= $2::date AND d.stat_date <= $3::date
+		ORDER BY d.stat_date`,
+		languageCode, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.TrendPoint
+	for rows.Next() {
+		var p domain.TrendPoint
+		if err := rows.Scan(&p.Date, &p.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TrendSalaryMedian(ctx context.Context, languageCode string, from, to time.Time) ([]domain.TrendPoint, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT d.stat_date::text, d.p50::float8
+		FROM daily_salary_stats d
+		JOIN languages l ON l.id = d.language_id
+		WHERE l.code = $1 AND d.currency IN ('RUR','RUB') AND d.stat_date >= $2::date AND d.stat_date <= $3::date
+		ORDER BY d.stat_date`,
+		languageCode, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.TrendPoint
+	for rows.Next() {
+		var p domain.TrendPoint
+		if err := rows.Scan(&p.Date, &p.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) TopSkills(ctx context.Context, languageCode string, statDate time.Time, limit int) ([]map[string]any, error) {
+	d := statDate.UTC().Truncate(24 * time.Hour)
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.skill, s.count::int
+		FROM daily_skills_stats s
+		JOIN languages l ON l.id = s.language_id
+		WHERE l.code = $1 AND s.stat_date = $2
+		ORDER BY s.count DESC
+		LIMIT $3`, languageCode, d, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var skill string
+		var cnt int
+		if err := rows.Scan(&skill, &cnt); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"skill": skill, "count": cnt})
+	}
+	return out, rows.Err()
+}
+
+type VacancyListFilter struct {
+	Language string
+	Source   string
+	From     *time.Time
+	To       *time.Time
+	Limit    int
+	Offset   int
+}
+
+func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domain.VacancyRow, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
+	if f.Limit > 200 {
+		f.Limit = 200
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, ''), COALESCE(v.company_name, e.name), COALESCE(v.location, a.name),
+			v.salary_from, v.salary_to, v.salary_currency, e.name, a.name, v.published_at, l.code
+		FROM vacancies v
+		JOIN vacancy_languages vl ON vl.vacancy_id = v.id
+		JOIN languages l ON l.id = vl.language_id
+		LEFT JOIN employers e ON e.id = v.employer_id
+		LEFT JOIN areas a ON a.id = v.area_id
+		WHERE ($1 = '' OR l.code = $1)
+			AND ($2 = '' OR v.source = $2)
+			AND ($3::date IS NULL OR v.published_at >= $3::date)
+			AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
+		ORDER BY v.published_at DESC NULLS LAST
+		LIMIT $5 OFFSET $6`, f.Language, f.Source, f.From, f.To, f.Limit, f.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.VacancyRow
+	for rows.Next() {
+		var r domain.VacancyRow
+		if err := rows.Scan(&r.ID, &r.Source, &r.ExternalID, &r.Name, &r.URL, &r.CompanyName, &r.Location, &r.SalaryFrom, &r.SalaryTo, &r.SalaryCurrency, &r.Employer, &r.Area, &r.PublishedAt, &r.Language); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetVacancy(ctx context.Context, id int64) (*domain.VacancyDetail, error) {
+	return s.getVacancy(ctx, "v.id = $1", id)
+}
+
+func (s *Store) GetVacancyBySourceExternalID(ctx context.Context, source, externalID string) (*domain.VacancyDetail, error) {
+	return s.getVacancy(ctx, "v.source = $1 AND v.external_id = $2", source, externalID)
+}
+
+func (s *Store) getVacancy(ctx context.Context, where string, args ...any) (*domain.VacancyDetail, error) {
+	var v domain.VacancyDetail
+	query := fmt.Sprintf(`
+		SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, ''), COALESCE(v.company_name, e.name), COALESCE(v.location, a.name),
+			v.description, v.conditions, v.salary_from, v.salary_to, v.salary_currency, v.published_at, l.code
+		FROM vacancies v
+		JOIN vacancy_languages vl ON vl.vacancy_id = v.id
+		JOIN languages l ON l.id = vl.language_id
+		LEFT JOIN employers e ON e.id = v.employer_id
+		LEFT JOIN areas a ON a.id = v.area_id
+		WHERE %s
+		ORDER BY l.id
+		LIMIT 1`, where)
+	err := s.pool.QueryRow(ctx, query, args...).Scan(
+		&v.ID, &v.Source, &v.ExternalID, &v.Name, &v.URL, &v.CompanyName, &v.Location,
+		&v.Description, &v.Conditions, &v.SalaryFrom, &v.SalaryTo, &v.SalaryCurrency, &v.PublishedAt, &v.Language,
+	)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT skill FROM vacancy_skills WHERE vacancy_id = $1 ORDER BY skill`, v.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var skill string
+		if err := rows.Scan(&skill); err != nil {
+			return nil, err
+		}
+		v.Skills = append(v.Skills, skill)
+	}
+	if v.Skills == nil {
+		v.Skills = []string{}
+	}
+	return &v, rows.Err()
+}
+
+// DebugJSON stores arbitrary debug blob - not used; keep JSON helper
+func MustJSON(v any) []byte {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}

@@ -1,0 +1,68 @@
+global:
+  imageRegistry: ghcr.io/your-github-user
+  imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+api:
+  replicaCount: 2
+  image:
+    repository: hhru-parser-api
+    tag: latest
+  service:
+    type: ClusterIP
+    port: 8080
+  resources: {}
+
+detailer:
+  replicaCount: 2
+  image:
+    repository: hhru-parser-detailer
+    tag: latest
+  resources: {}
+
+fetcher:
+  image:
+    repository: hhru-parser-fetcher
+    tag: latest
+  # Every hour at minute 0 (UTC). Uses today's UTC window so new vacancies are picked up frequently.
+  schedule: "0 * * * *"
+  args:
+    - "-today"
+  resources: {}
+
+aggregator:
+  image:
+    repository: hhru-parser-aggregator
+    tag: latest
+  schedule: "15 4 * * *"
+  resources: {}
+
+web:
+  replicaCount: 2
+  image:
+    repository: hhru-parser-web
+    tag: latest
+  service:
+    type: ClusterIP
+    port: 80
+  resources: {}
+
+ingress:
+  enabled: false
+  className: nginx
+  host: hhru.example.com
+  tlsSecret: ""
+
+env:
+  HH_USER_AGENT: "hhru-parser/1.0 (ops@example.com)"
+  DATABASE_URL: ""
+  REDIS_URL: ""
+  RABBITMQ_URL: ""
+  FETCHER_AREAS: "113"
+  FETCHER_PROFESSIONAL_ROLE: "96"
+
+secrets:
+  create: false
+  stringData: {}

@@ -1,0 +1,31 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "hhru.fullname" . }}-fetcher
+  labels:
+    {{- include "hhru.labels" . | nindent 4 }}
+spec:
+  schedule: {{ quote .Values.fetcher.schedule }}
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 10 }}
+          {{- end }}
+          containers:
+            - name: fetcher
+              image: "{{ .Values.global.imageRegistry }}/{{ .Values.fetcher.image.repository }}:{{ .Values.fetcher.image.tag }}"
+              imagePullPolicy: IfNotPresent
+              {{- with .Values.fetcher.args }}
+              args:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              envFrom:
+                - configMapRef:
+                    name: {{ include "hhru.fullname" . }}-env
+              {{- with .Values.fetcher.resources }}
+              resources: {{- toYaml . | nindent 14 }}
+              {{- end }}

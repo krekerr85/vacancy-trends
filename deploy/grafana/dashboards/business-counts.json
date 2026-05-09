@@ -1,0 +1,23 @@
+{
+  "title": "HHru — Business counts",
+  "uid": "hhru-biz-counts",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "panels": [
+    {
+      "type": "table",
+      "title": "Latest daily_language_counts (sample query)",
+      "datasource": { "type": "postgres", "uid": "Postgres" },
+      "targets": [
+        {
+          "format": "table",
+          "rawSql": "SELECT stat_date, l.code, total FROM daily_language_counts d JOIN languages l ON l.id = d.language_id ORDER BY stat_date DESC LIMIT 50",
+          "refId": "A"
+        }
+      ],
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 0 }
+    }
+  ],
+  "templating": { "list": [] }
+}

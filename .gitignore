@@ -1,0 +1,33 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/
+dist/
+
+# Go
+coverage.out
+*.test
+vendor/
+
+# Env
+.env
+.env.local
+!.env.example
+
+# IDE
+.idea/
+.vscode/
+
+# Node
+web/node_modules/
+web/dist/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# sqlc / generated (if any)
+internal/storage/postgres/sqlc/

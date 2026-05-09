@@ -1,0 +1,19 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+  - name: Postgres
+    uid: Postgres
+    type: postgres
+    url: postgres:5432
+    database: hhru
+    user: hhru
+    secureJsonData:
+      password: hhru
+    jsonData:
+      sslmode: disable
