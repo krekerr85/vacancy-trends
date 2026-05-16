@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avast/retry-go/v4"
@@ -30,6 +31,13 @@ type Client struct {
 	rlKey   string
 	qps     float64
 	burst   int
+
+	tokMu          sync.Mutex
+	accessToken    string // Bearer token for api.hh.ru
+	tokenFromEnv   bool   // if true, do not refresh by time (unknown expiry)
+	tokenExpiry    time.Time
+	oauthClientID     string
+	oauthClientSecret string
 }
 
 type Option func(*Client)
@@ -44,6 +52,23 @@ func WithRedisLimiter(rdb *redis.Client, key string, qps float64, burst int) Opt
 	}
 }
 
+// WithApplicationOAuth sets optional OAuth2 application access for api.hh.ru.
+// If accessToken is non-empty (e.g. from HH_ACCESS_TOKEN), it is used as-is until you change it.
+// If accessToken is empty but clientID and clientSecret are set, the client fetches a token
+// (client_credentials) on first request and refreshes before expires_in elapses.
+func WithApplicationOAuth(accessToken, clientID, clientSecret string) Option {
+	return func(c *Client) {
+		t := strings.TrimSpace(accessToken)
+		if t != "" {
+			c.accessToken = t
+			c.tokenFromEnv = true
+			c.tokenExpiry = time.Time{}
+		}
+		c.oauthClientID = strings.TrimSpace(clientID)
+		c.oauthClientSecret = strings.TrimSpace(clientSecret)
+	}
+}
+
 func New(userAgent string, opts ...Option) *Client {
 	c := &Client{
 		http: &http.Client{Timeout: 30 * time.Second},
@@ -54,6 +79,42 @@ func New(userAgent string, opts ...Option) *Client {
 		o(c)
 	}
 	return c
+}
+
+func (c *Client) ensureAccessToken(ctx context.Context) error {
+	c.tokMu.Lock()
+	if c.tokenFromEnv && c.accessToken != "" {
+		c.tokMu.Unlock()
+		return nil
+	}
+	if c.accessToken != "" && !c.tokenFromEnv {
+		if c.tokenExpiry.IsZero() || time.Now().Before(c.tokenExpiry.Add(-2*time.Minute)) {
+			c.tokMu.Unlock()
+			return nil
+		}
+	}
+	if c.oauthClientID == "" || c.oauthClientSecret == "" {
+		c.tokMu.Unlock()
+		return nil
+	}
+	id, sec, ua := c.oauthClientID, c.oauthClientSecret, c.ua
+	c.tokMu.Unlock()
+
+	tok, expIn, err := FetchApplicationAccessToken(ctx, ua, id, sec)
+	if err != nil {
+		return err
+	}
+	c.tokMu.Lock()
+	defer c.tokMu.Unlock()
+	c.accessToken = tok
+	c.tokenFromEnv = false
+	if expIn > 0 {
+		c.tokenExpiry = time.Now().Add(time.Duration(expIn) * time.Second)
+	} else {
+		// API may omit expires_in for long-lived app tokens; avoid hammering oauth.
+		c.tokenExpiry = time.Now().Add(14 * 24 * time.Hour)
+	}
+	return nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]byte, int, error) {
@@ -78,6 +139,15 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values) ([]b
 			req, err := http.NewRequestWithContext(ctx, method, u, nil)
 			if err != nil {
 				return retry.Unrecoverable(err)
+			}
+			if err := c.ensureAccessToken(ctx); err != nil {
+				return retry.Unrecoverable(err)
+			}
+			c.tokMu.Lock()
+			bearer := c.accessToken
+			c.tokMu.Unlock()
+			if bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+bearer)
 			}
 			// HH OpenAPI требует HH-User-Agent; дублируем в User-Agent для совместимости.
 			req.Header.Set("HH-User-Agent", c.ua)
@@ -155,8 +225,34 @@ type VacancySearchResponse struct {
 }
 
 type VacancyItem struct {
-	ID   json.Number `json:"id"`
-	Name string      `json:"name"`
+	ID             json.Number `json:"id"`
+	Name           string      `json:"name"`
+	URL            string      `json:"url"`
+	AlternateURL   string      `json:"alternate_url"`
+	PublishedAt    string      `json:"published_at"`
+	Employer       vacEmployer `json:"employer"`
+	Area           vacArea     `json:"area"`
+	Salary         vacSalary   `json:"salary"`
+	KeySkills      []struct {
+		Name string `json:"name"`
+	} `json:"key_skills"`
+}
+
+type vacEmployer struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+type vacArea struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+type vacSalary struct {
+	From     *float64 `json:"from"`
+	To       *float64 `json:"to"`
+	Currency string   `json:"currency"`
+	Gross    *bool    `json:"gross"`
 }
 
 func (v VacancyItem) IDString() string {

@@ -43,7 +43,10 @@ func main() {
 	rdb := redis.NewClient(opt)
 	defer func() { _ = rdb.Close() }()
 
-	hhc := hhclient.New(cfg.HHUserAgent, hhclient.WithRedisLimiter(rdb, "hh:rl", cfg.HHRateLimitQPS, cfg.HHRateLimitBurst))
+	hhc := hhclient.New(cfg.HHUserAgent,
+		hhclient.WithRedisLimiter(rdb, "hh:rl", cfg.HHRateLimitQPS, cfg.HHRateLimitBurst),
+		hhclient.WithApplicationOAuth(cfg.HHAccessToken, cfg.OAuthHHClientID(), cfg.OAuthHHClientSecret()),
+	)
 
 	rcli, err := rabbit.Connect(ctx, rabbit.Config{
 		URL:      cfg.RabbitURL,

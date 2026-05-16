@@ -75,6 +75,28 @@ services:
       - grafana_data:/var/lib/grafana
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+      - loki
+
+  # Log aggregation: fetcher JSON logs from ./logs/fetcher.log (host) → Loki → Grafana Explore
+  loki:
+    image: grafana/loki:3.4.2
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/loki-config.yaml
+    volumes:
+      - ./deploy/loki/loki-config.yaml:/etc/loki/loki-config.yaml:ro
+      - loki_data:/loki
+
+  promtail:
+    image: grafana/promtail:3.4.2
+    command: -config.file=/etc/promtail/config.yml
+    volumes:
+      - ./deploy/promtail/promtail-config.yml:/etc/promtail/config.yml:ro
+      - ./logs:/var/log/hhru:ro
+    depends_on:
+      - loki
 
   adminer:
     image: adminer:4
@@ -86,3 +108,4 @@ services:
 volumes:
   pg_data:
   grafana_data:
+  loki_data:

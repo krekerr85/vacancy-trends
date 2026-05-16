@@ -12,6 +12,7 @@ import { LanguagePage } from './pages/Language';
 import { ComparePage } from './pages/Compare';
 import { VacancyDetailPage } from './pages/VacancyDetail';
 import { VacanciesPage } from './pages/Vacancies';
+import { VacanciesArchivePage } from './pages/VacanciesArchive';
 
 const queryClient = new QueryClient();
 
@@ -48,9 +49,17 @@ const rootRoute = createRootRoute({
             <Link
               to="/vacancies"
               className={navLink}
+              activeOptions={{ exact: true }}
               activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
             >
               Vacancies
+            </Link>
+            <Link
+              to="/vacancies/archive"
+              className={navLink}
+              activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
+            >
+              Archive
             </Link>
           </nav>
         </div>
@@ -86,6 +95,12 @@ const vacanciesRoute = createRoute({
   component: VacanciesPage,
 });
 
+const vacanciesArchiveRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/vacancies/archive',
+  component: VacanciesArchivePage,
+});
+
 const vacancyDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/vacancies/$source/$externalId',
@@ -97,6 +112,7 @@ const routeTree = rootRoute.addChildren([
   languageRoute,
   compareRoute,
   vacanciesRoute,
+  vacanciesArchiveRoute,
   vacancyDetailRoute,
 ]);
 

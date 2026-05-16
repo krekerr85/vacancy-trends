@@ -26,8 +26,8 @@ fetcher:
   image:
     repository: hhru-parser-fetcher
     tag: latest
-  # Every hour at minute 0 (UTC). Uses today's UTC window so new vacancies are picked up frequently.
-  schedule: "0 * * * *"
+  # Every 5 hours (UTC). Uses today's UTC window; pair with one-off backfill: fetcher -from YYYY-MM-DD -to YYYY-MM-DD
+  schedule: "0 */5 * * *"
   args:
     - "-today"
   resources: {}
@@ -62,6 +62,8 @@ env:
   RABBITMQ_URL: ""
   FETCHER_AREAS: "113"
   FETCHER_PROFESSIONAL_ROLE: "96"
+  # Empty: fetcher logs only to process stdout (kubectl logs). Set a path + volume if you need files on disk.
+  FETCHER_LOG_FILE: ""
 
 secrets:
   create: false

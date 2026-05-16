@@ -22,3 +22,11 @@ func Test_parseRange_invalid(t *testing.T) {
 	_, _, ok := parseRange(q)
 	require.False(t, ok)
 }
+
+func Test_parseArchivedQuery(t *testing.T) {
+	require.True(t, parseArchivedQuery("1"))
+	require.True(t, parseArchivedQuery("true"))
+	require.True(t, parseArchivedQuery(" YES "))
+	require.False(t, parseArchivedQuery(""))
+	require.False(t, parseArchivedQuery("0"))
+}

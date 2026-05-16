@@ -38,6 +38,10 @@ export function VacancyDetailPage() {
         <div className="mt-4 grid gap-3 text-sm text-zinc-700 sm:grid-cols-2">
           <Info label="Company" value={v.company_name ?? v.employer_name} />
           <Info label="Location" value={v.location ?? v.area_name} />
+          <Info
+            label="Languages"
+            value={(v.language_codes?.length ?? 0) === 0 ? undefined : (v.language_codes ?? []).join(', ')}
+          />
           <Info label="Salary" value={formatSalary(v)} />
           <Info label="Conditions" value={v.conditions} />
         </div>

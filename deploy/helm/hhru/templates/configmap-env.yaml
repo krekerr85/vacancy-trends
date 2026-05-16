@@ -8,6 +8,7 @@ data:
   HH_USER_AGENT: {{ quote .Values.env.HH_USER_AGENT }}
   FETCHER_AREAS: {{ quote .Values.env.FETCHER_AREAS }}
   FETCHER_PROFESSIONAL_ROLE: {{ quote .Values.env.FETCHER_PROFESSIONAL_ROLE }}
+  FETCHER_LOG_FILE: {{ quote .Values.env.FETCHER_LOG_FILE }}
   REDIS_URL: {{ quote .Values.env.REDIS_URL }}
   RABBITMQ_URL: {{ quote .Values.env.RABBITMQ_URL }}
   DATABASE_URL: {{ quote .Values.env.DATABASE_URL }}

@@ -2,9 +2,11 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"hhru-parser/internal/domain"
@@ -132,10 +134,10 @@ func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM vacancy_languages WHERE vacancy_id = $1`, v.ID); err != nil {
-		return err
-	}
 	for _, lid := range v.LanguageIDs {
+		if lid == 0 {
+			continue
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO vacancy_languages (vacancy_id, language_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, v.ID, lid); err != nil {
 			return err
 		}
@@ -149,7 +151,7 @@ func (s *Store) ArchiveVacanciesNotSeenInFetcherRun(ctx context.Context, source 
 	t := runStarted.UTC().Truncate(time.Second)
 	cmd, err := s.pool.Exec(ctx, `
 		UPDATE vacancies SET archived = true, updated_at = now()
-		WHERE source = $1
+		WHERE lower(trim(source)) = lower(trim($1::text))
 		  AND NOT archived
 		  AND last_seen_open_fetch_at IS NOT NULL
 		  AND last_seen_open_fetch_at < $2`,
@@ -160,11 +162,19 @@ func (s *Store) ArchiveVacanciesNotSeenInFetcherRun(ctx context.Context, source 
 	return cmd.RowsAffected(), nil
 }
 
+// TruncateAllVacancies removes all vacancy rows and dependent rows (skills, languages, snapshots).
+// Daily aggregate tables (daily_*) are not truncated; run the aggregator after reloading vacancies.
+func (s *Store) TruncateAllVacancies(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `TRUNCATE vacancies RESTART IDENTITY CASCADE`)
+	return err
+}
+
 func sourceOrDefault(source string) string {
-	if source == "" {
+	s := strings.TrimSpace(source)
+	if s == "" {
 		return "hh"
 	}
-	return source
+	return strings.ToLower(s)
 }
 
 func externalIDOrDefault(externalID string, id int64) string {
@@ -392,6 +402,10 @@ func (s *Store) TopSkills(ctx context.Context, languageCode string, statDate tim
 	return out, rows.Err()
 }
 
+// fairMixPerSourceCap is how many rows per source participate in the merged "all sources" list (then sorted globally).
+// Must match listVacanciesFairMix and countVacanciesFairMix.
+const fairMixPerSourceCap = 400
+
 type VacancyListFilter struct {
 	Language string
 	Source   string
@@ -399,42 +413,298 @@ type VacancyListFilter struct {
 	To       *time.Time
 	Limit    int
 	Offset   int
+	// ArchivedOnly: when true, list only archived vacancies (closed / no longer in search); default is active only.
+	ArchivedOnly bool
+	// FairMix: when true with Source empty, cap rows per source so one board cannot fill the whole page
+	// (Habr dates are often newer than Remote OK / Arbeitnow, which previously hid foreign boards in LIMIT n).
+	FairMix bool
 }
 
 func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domain.VacancyRow, error) {
 	if f.Limit <= 0 {
-		f.Limit = 50
+		f.Limit = 100
 	}
 	if f.Limit > 200 {
 		f.Limit = 200
 	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+
+	if f.FairMix && f.Source == "" && !f.ArchivedOnly {
+		return s.listVacanciesFairMix(ctx, f)
+	}
+
+	archived := f.ArchivedOnly
 	rows, err := s.pool.Query(ctx, `
-		SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, ''), COALESCE(v.company_name, e.name), COALESCE(v.location, a.name),
-			v.salary_from, v.salary_to, v.salary_currency, e.name, a.name, v.published_at, l.code
-		FROM vacancies v
-		JOIN vacancy_languages vl ON vl.vacancy_id = v.id
-		JOIN languages l ON l.id = vl.language_id
-		LEFT JOIN employers e ON e.id = v.employer_id
-		LEFT JOIN areas a ON a.id = v.area_id
-		WHERE ($1 = '' OR l.code = $1)
-			AND ($2 = '' OR v.source = $2)
-			AND ($3::date IS NULL OR v.published_at >= $3::date)
-			AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
-		ORDER BY v.published_at DESC NULLS LAST
-		LIMIT $5 OFFSET $6`, f.Language, f.Source, f.From, f.To, f.Limit, f.Offset)
+		WITH base AS (
+			SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, '') AS url,
+				COALESCE(v.company_name, e.name) AS disp_company,
+				COALESCE(v.location, a.name) AS disp_loc,
+				v.salary_from, v.salary_to, v.salary_currency, e.name AS ename, a.name AS aname,
+				v.published_at, v.updated_at, v.employer_id,
+				COALESCE((
+					SELECT string_agg(l2.code, ',' ORDER BY l2.code)
+					FROM vacancy_languages vl2
+					JOIN languages l2 ON l2.id = vl2.language_id
+					WHERE vl2.vacancy_id = v.id
+				), '') AS lang_codes_joined,
+				lower(trim(v.name)) AS dedupe_title,
+				COALESCE(v.employer_id, 0)::bigint AS dedupe_eid,
+				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co
+			FROM vacancies v
+			LEFT JOIN employers e ON e.id = v.employer_id
+			LEFT JOIN areas a ON a.id = v.area_id
+			WHERE v.archived = $5::bool
+				AND EXISTS (
+					SELECT 1 FROM vacancy_languages vl
+					JOIN languages l ON l.id = vl.language_id
+					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
+				)
+				AND ($2 = '' OR lower(trim(v.source)) = lower(trim($2::text)))
+				AND ($3::date IS NULL OR v.published_at >= $3::date)
+				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
+		),
+		ranked AS (
+			SELECT b.*,
+				ROW_NUMBER() OVER (
+					PARTITION BY b.source, b.dedupe_title, b.dedupe_eid, b.dedupe_co
+					ORDER BY COALESCE(b.published_at, b.updated_at) DESC NULLS LAST, b.id DESC
+				) AS grp_rn,
+				COUNT(*) OVER (PARTITION BY b.source, b.dedupe_title, b.dedupe_eid, b.dedupe_co)::int AS grp_n
+			FROM base b
+		),
+		pick AS (SELECT * FROM ranked WHERE grp_rn = 1),
+		areas AS (
+			SELECT q.source, q.dedupe_title, q.dedupe_eid, q.dedupe_co,
+				string_agg(q.loc, ', ' ORDER BY q.loc) AS merged_areas
+			FROM (
+				SELECT DISTINCT bb.source, bb.dedupe_title, bb.dedupe_eid, bb.dedupe_co,
+					NULLIF(trim(COALESCE(bb.aname, bb.disp_loc, '')), '') AS loc
+				FROM base bb
+				WHERE NULLIF(trim(COALESCE(bb.aname, bb.disp_loc, '')), '') IS NOT NULL
+			) q
+			GROUP BY q.source, q.dedupe_title, q.dedupe_eid, q.dedupe_co
+		)
+		SELECT p.id, p.source, p.external_id, p.name, p.url,
+			p.disp_company, p.disp_loc, p.salary_from, p.salary_to, p.salary_currency, p.ename,
+			COALESCE(NULLIF(a.merged_areas, ''), NULLIF(trim(COALESCE(p.aname, p.disp_loc, '')), '')) AS area_out,
+			p.published_at, p.lang_codes_joined, p.grp_n
+		FROM pick p
+		LEFT JOIN areas a ON a.source = p.source AND a.dedupe_title = p.dedupe_title
+			AND a.dedupe_eid = p.dedupe_eid AND a.dedupe_co = p.dedupe_co
+		ORDER BY COALESCE(p.published_at, p.updated_at) DESC NULLS LAST
+		LIMIT $6 OFFSET $7`, f.Language, f.Source, f.From, f.To, archived, f.Limit, f.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanVacancyRows(rows)
+}
+
+func (s *Store) CountVacancies(ctx context.Context, f VacancyListFilter) (int64, error) {
+	if f.FairMix && f.Source == "" && !f.ArchivedOnly {
+		return s.countVacanciesFairMix(ctx, f)
+	}
+
+	archived := f.ArchivedOnly
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		WITH base AS (
+			SELECT v.id, v.source,
+				lower(trim(v.name)) AS dedupe_title,
+				COALESCE(v.employer_id, 0)::bigint AS dedupe_eid,
+				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co
+			FROM vacancies v
+			LEFT JOIN employers e ON e.id = v.employer_id
+			WHERE v.archived = $5::bool
+				AND EXISTS (
+					SELECT 1 FROM vacancy_languages vl
+					JOIN languages l ON l.id = vl.language_id
+					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
+				)
+				AND ($2 = '' OR lower(trim(v.source)) = lower(trim($2::text)))
+				AND ($3::date IS NULL OR v.published_at >= $3::date)
+				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
+		),
+		dedup AS (SELECT DISTINCT source, dedupe_title, dedupe_eid, dedupe_co FROM base)
+		SELECT COUNT(*) FROM dedup`,
+		f.Language, f.Source, f.From, f.To, archived).Scan(&n)
+	return n, err
+}
+
+func (s *Store) countVacanciesFairMix(ctx context.Context, f VacancyListFilter) (int64, error) {
+	var n int64
+	err := s.pool.QueryRow(ctx, `
+		WITH raw AS (
+			SELECT v.id, v.source,
+				lower(trim(v.name)) AS dedupe_title,
+				COALESCE(v.employer_id, 0)::bigint AS dedupe_eid,
+				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co,
+				COALESCE(v.published_at, v.updated_at) AS sort_ts
+			FROM vacancies v
+			LEFT JOIN employers e ON e.id = v.employer_id
+			WHERE NOT v.archived
+				AND EXISTS (
+					SELECT 1 FROM vacancy_languages vl
+					JOIN languages l ON l.id = vl.language_id
+					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
+				)
+				AND ($2::date IS NULL OR v.published_at >= $2::date)
+				AND ($3::date IS NULL OR v.published_at < ($3::date + interval '1 day'))
+		),
+		dedup AS (
+			SELECT r.*,
+				ROW_NUMBER() OVER (
+					PARTITION BY r.source, r.dedupe_title, r.dedupe_eid, r.dedupe_co
+					ORDER BY r.sort_ts DESC NULLS LAST, r.id DESC
+				) AS grp_rn
+			FROM raw r
+		),
+		pick AS (SELECT * FROM dedup WHERE grp_rn = 1),
+		ranked AS (
+			SELECT id, source, sort_ts,
+				ROW_NUMBER() OVER (PARTITION BY source ORDER BY sort_ts DESC NULLS LAST) AS src_rn
+			FROM pick
+		)
+		SELECT COUNT(*) FROM ranked WHERE src_rn <= $4::int`,
+		f.Language, f.From, f.To, fairMixPerSourceCap).Scan(&n)
+	return n, err
+}
+
+// listVacanciesFairMix takes up to fairMixPerSourceCap merged rows per source, merges by date, then paginates.
+func (s *Store) listVacanciesFairMix(ctx context.Context, f VacancyListFilter) ([]domain.VacancyRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH raw AS (
+			SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, '') AS url,
+				COALESCE(v.company_name, e.name) AS disp_company,
+				COALESCE(v.location, a.name) AS disp_loc,
+				v.salary_from, v.salary_to, v.salary_currency, e.name AS ename, a.name AS aname,
+				v.published_at, COALESCE(v.published_at, v.updated_at) AS sort_ts,
+				v.employer_id,
+				COALESCE((
+					SELECT string_agg(l2.code, ',' ORDER BY l2.code)
+					FROM vacancy_languages vl2
+					JOIN languages l2 ON l2.id = vl2.language_id
+					WHERE vl2.vacancy_id = v.id
+				), '') AS lang_codes_joined,
+				lower(trim(v.name)) AS dedupe_title,
+				COALESCE(v.employer_id, 0)::bigint AS dedupe_eid,
+				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co
+			FROM vacancies v
+			LEFT JOIN employers e ON e.id = v.employer_id
+			LEFT JOIN areas a ON a.id = v.area_id
+			WHERE NOT v.archived
+				AND EXISTS (
+					SELECT 1 FROM vacancy_languages vl
+					JOIN languages l ON l.id = vl.language_id
+					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
+				)
+				AND ($2::date IS NULL OR v.published_at >= $2::date)
+				AND ($3::date IS NULL OR v.published_at < ($3::date + interval '1 day'))
+		),
+		dedup_ranked AS (
+			SELECT r.*,
+				ROW_NUMBER() OVER (
+					PARTITION BY r.source, r.dedupe_title, r.dedupe_eid, r.dedupe_co
+					ORDER BY r.sort_ts DESC NULLS LAST, r.id DESC
+				) AS grp_rn,
+				COUNT(*) OVER (PARTITION BY r.source, r.dedupe_title, r.dedupe_eid, r.dedupe_co)::int AS grp_n
+			FROM raw r
+		),
+		pick AS (SELECT * FROM dedup_ranked WHERE grp_rn = 1),
+		areas AS (
+			SELECT q.source, q.dedupe_title, q.dedupe_eid, q.dedupe_co,
+				string_agg(q.loc, ', ' ORDER BY q.loc) AS merged_areas
+			FROM (
+				SELECT DISTINCT bb.source, bb.dedupe_title, bb.dedupe_eid, bb.dedupe_co,
+					NULLIF(trim(COALESCE(bb.aname, bb.disp_loc, '')), '') AS loc
+				FROM raw bb
+				WHERE NULLIF(trim(COALESCE(bb.aname, bb.disp_loc, '')), '') IS NOT NULL
+			) q
+			GROUP BY q.source, q.dedupe_title, q.dedupe_eid, q.dedupe_co
+		),
+		merged AS (
+			SELECT p.id, p.source, p.external_id, p.name, p.url, p.disp_company, p.disp_loc,
+				p.salary_from, p.salary_to, p.salary_currency, p.ename,
+				COALESCE(NULLIF(a.merged_areas, ''), NULLIF(trim(COALESCE(p.aname, p.disp_loc, '')), '')) AS area_out,
+				p.published_at, p.sort_ts, p.lang_codes_joined, p.grp_n
+			FROM pick p
+			LEFT JOIN areas a ON a.source = p.source AND a.dedupe_title = p.dedupe_title
+				AND a.dedupe_eid = p.dedupe_eid AND a.dedupe_co = p.dedupe_co
+		),
+		ranked AS (
+			SELECT m.*,
+				ROW_NUMBER() OVER (
+					PARTITION BY m.source ORDER BY m.sort_ts DESC NULLS LAST
+				) AS src_rn
+			FROM merged m
+		)
+		SELECT id, source, external_id, name, url, disp_company, disp_loc,
+			salary_from, salary_to, salary_currency, ename, area_out, published_at, lang_codes_joined, grp_n
+		FROM ranked
+		WHERE src_rn <= $4::int
+		ORDER BY sort_ts DESC NULLS LAST
+		LIMIT $5 OFFSET $6`,
+		f.Language, f.From, f.To, fairMixPerSourceCap, f.Limit, f.Offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanVacancyRows(rows)
+}
+
+func scanVacancyRows(rows pgx.Rows) ([]domain.VacancyRow, error) {
 	var out []domain.VacancyRow
 	for rows.Next() {
 		var r domain.VacancyRow
-		if err := rows.Scan(&r.ID, &r.Source, &r.ExternalID, &r.Name, &r.URL, &r.CompanyName, &r.Location, &r.SalaryFrom, &r.SalaryTo, &r.SalaryCurrency, &r.Employer, &r.Area, &r.PublishedAt, &r.Language); err != nil {
+		var langJoined string
+		var areaOut string
+		var grpN int32
+		var dispCompany, dispLoc sql.NullString
+		if err := rows.Scan(&r.ID, &r.Source, &r.ExternalID, &r.Name, &r.URL, &dispCompany, &dispLoc, &r.SalaryFrom, &r.SalaryTo, &r.SalaryCurrency, &r.Employer, &areaOut, &r.PublishedAt, &langJoined, &grpN); err != nil {
 			return nil, err
+		}
+		if dispCompany.Valid && strings.TrimSpace(dispCompany.String) != "" {
+			s := dispCompany.String
+			r.CompanyName = &s
+		}
+		if dispLoc.Valid && strings.TrimSpace(dispLoc.String) != "" {
+			s := dispLoc.String
+			r.Location = &s
+		}
+		r.LanguageCodes = splitLanguageCodes(langJoined)
+		if areaOut != "" {
+			s := areaOut
+			r.Area = &s
+			if grpN > 1 {
+				r.Location = &s
+			}
+		}
+		if grpN > 1 {
+			n := int(grpN)
+			r.MergedVariants = &n
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func splitLanguageCodes(joined string) []string {
+	if joined == "" {
+		return nil
+	}
+	parts := strings.Split(joined, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *Store) GetVacancy(ctx context.Context, id int64) (*domain.VacancyDetail, error) {
@@ -442,29 +712,35 @@ func (s *Store) GetVacancy(ctx context.Context, id int64) (*domain.VacancyDetail
 }
 
 func (s *Store) GetVacancyBySourceExternalID(ctx context.Context, source, externalID string) (*domain.VacancyDetail, error) {
-	return s.getVacancy(ctx, "v.source = $1 AND v.external_id = $2", source, externalID)
+	return s.getVacancy(ctx, "lower(trim(v.source)) = lower(trim($1::text)) AND v.external_id = $2", source, externalID)
 }
 
 func (s *Store) getVacancy(ctx context.Context, where string, args ...any) (*domain.VacancyDetail, error) {
 	var v domain.VacancyDetail
 	query := fmt.Sprintf(`
 		SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, ''), COALESCE(v.company_name, e.name), COALESCE(v.location, a.name),
-			v.description, v.conditions, v.salary_from, v.salary_to, v.salary_currency, v.published_at, l.code
+			v.description, v.conditions, v.salary_from, v.salary_to, v.salary_currency, v.published_at,
+			COALESCE((
+				SELECT string_agg(l2.code, ',' ORDER BY l2.code)
+				FROM vacancy_languages vl2
+				JOIN languages l2 ON l2.id = vl2.language_id
+				WHERE vl2.vacancy_id = v.id
+			), '')
 		FROM vacancies v
-		JOIN vacancy_languages vl ON vl.vacancy_id = v.id
-		JOIN languages l ON l.id = vl.language_id
 		LEFT JOIN employers e ON e.id = v.employer_id
 		LEFT JOIN areas a ON a.id = v.area_id
 		WHERE %s
-		ORDER BY l.id
+		ORDER BY v.updated_at DESC NULLS LAST
 		LIMIT 1`, where)
+	var langJoined string
 	err := s.pool.QueryRow(ctx, query, args...).Scan(
 		&v.ID, &v.Source, &v.ExternalID, &v.Name, &v.URL, &v.CompanyName, &v.Location,
-		&v.Description, &v.Conditions, &v.SalaryFrom, &v.SalaryTo, &v.SalaryCurrency, &v.PublishedAt, &v.Language,
+		&v.Description, &v.Conditions, &v.SalaryFrom, &v.SalaryTo, &v.SalaryCurrency, &v.PublishedAt, &langJoined,
 	)
 	if err != nil {
 		return nil, err
 	}
+	v.LanguageCodes = splitLanguageCodes(langJoined)
 	rows, err := s.pool.Query(ctx, `SELECT skill FROM vacancy_skills WHERE vacancy_id = $1 ORDER BY skill`, v.ID)
 	if err != nil {
 		return nil, err

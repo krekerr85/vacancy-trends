@@ -79,9 +79,53 @@ paths:
       parameters:
         - in: query
           name: language
+          description: Language code; omit or empty string to list vacancies for all languages
           schema:
             type: string
-      summary: List vacancies
+        - in: query
+          name: source
+          schema:
+            type: string
+        - in: query
+          name: from
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: to
+          schema:
+            type: string
+            format: date
+        - in: query
+          name: archived
+          description: When true or 1, return only archived vacancies (closed / no longer in search)
+          schema:
+            type: boolean
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - in: query
+          name: offset
+          schema:
+            type: integer
+            minimum: 0
+      summary: List vacancies (paginated); JSON object with items and total
       responses:
         "200":
-          description: Vacancies
+          description: Vacancy rows and total count for pagination
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                  total:
+                    type: integer
+                    format: int64

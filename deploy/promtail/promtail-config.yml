@@ -1,0 +1,36 @@
+# Tails JSON Lines from the host directory mounted as /var/log/hhru (see docker-compose.dev.yml).
+# Run fetcher on the host with FETCHER_LOG_FILE=logs/fetcher.log so ./logs/fetcher.log appears here.
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: hhru-fetcher
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: hhru-fetcher
+          app: hhru-parser
+          __path__: /var/log/hhru/fetcher.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            msg: message
+            svc: service
+            event: event
+            run_id: run_id
+      - labels:
+          level:
+          svc:
+          event:
+      - output:
+          source: msg

@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"time"
 
+	"hhru-parser/internal/domain"
 	"hhru-parser/internal/storage/postgres"
 
 	"github.com/go-chi/chi/v5"
@@ -20,6 +22,11 @@ type Handler struct {
 	Store *postgres.Store
 	Redis *redis.Client
 	TTL   time.Duration
+}
+
+type vacancyListResponse struct {
+	Items []domain.VacancyRow `json:"items"`
+	Total int64               `json:"total"`
 }
 
 func (h *Handler) Routes() http.Handler {
@@ -117,18 +124,47 @@ func (h *Handler) vacancies(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad date, use YYYY-MM-DD", http.StatusBadRequest)
 		return
 	}
-	rows, err := h.Store.ListVacancies(r.Context(), postgres.VacancyListFilter{
-		Language: lang,
-		Source:   q.Get("source"),
-		From:     from,
-		To:       to,
-		Limit:    50,
-	})
+	src := strings.TrimSpace(strings.ToLower(q.Get("source")))
+	archivedOnly := parseArchivedQuery(q.Get("archived"))
+	limit := 120
+	if ls := q.Get("limit"); ls != "" {
+		if n, err := strconv.Atoi(ls); err == nil && n > 0 {
+			limit = n
+			if limit > 200 {
+				limit = 200
+			}
+		}
+	}
+	offset := 0
+	if os := q.Get("offset"); os != "" {
+		if n, err := strconv.Atoi(os); err == nil && n >= 0 {
+			offset = n
+			if offset > 10000 {
+				offset = 10000
+			}
+		}
+	}
+	filter := postgres.VacancyListFilter{
+		Language:     lang,
+		Source:       src,
+		From:         from,
+		To:           to,
+		Limit:        limit,
+		Offset:       offset,
+		ArchivedOnly: archivedOnly,
+		FairMix:      src == "" && !archivedOnly,
+	}
+	rows, err := h.Store.ListVacancies(r.Context(), filter)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, rows)
+	total, err := h.Store.CountVacancies(r.Context(), filter)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, vacancyListResponse{Items: rows, Total: total})
 }
 
 func (h *Handler) vacancy(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +209,8 @@ func (h *Handler) withCache(next http.HandlerFunc) http.HandlerFunc {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		key := "cache:http:" + r.URL.Path + "?" + r.URL.RawQuery
+		// Bump when JSON shape changes so stale Redis payloads (e.g. legacy [] lists) are not served forever.
+		key := "cache:http:v5:" + r.URL.Path + "?" + r.URL.RawQuery
 		ctx := r.Context()
 		val, err := h.Redis.Get(ctx, key).Bytes()
 		if err == nil && len(val) > 0 {
@@ -235,4 +272,13 @@ func parseOptionalRange(q interface{ Get(string) string }) (*time.Time, *time.Ti
 		to = &dd
 	}
 	return from, to, true
+}
+
+func parseArchivedQuery(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
 }

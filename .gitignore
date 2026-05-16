@@ -25,6 +25,9 @@ vendor/
 web/node_modules/
 web/dist/
 
+# Local fetcher JSON logs (see FETCHER_LOG_FILE)
+logs/
+
 # OS
 Thumbs.db
 .DS_Store

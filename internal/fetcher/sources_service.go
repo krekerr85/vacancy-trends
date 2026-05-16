@@ -12,6 +12,7 @@ import (
 	"hhru-parser/internal/storage/postgres"
 
 	"github.com/redis/go-redis/v9"
+	"github.com/rs/zerolog"
 )
 
 type SourcesService struct {
@@ -21,37 +22,70 @@ type SourcesService struct {
 	Area     string
 	RedisTTL time.Duration
 	MaxPages int
+	// SkipSeenDedupe disables Redis SetNX dedupe for (source,external_id,lang); required for multi-day -from/-to runs.
+	SkipSeenDedupe bool
+	// SkipArchive skips ArchiveVacanciesNotSeenInFetcherRun (use for -from/-to backfill; run a normal day job after to close stale rows).
+	SkipArchive bool
+	Log         zerolog.Logger
 }
 
-func (s *SourcesService) RunDay(ctx context.Context, day time.Time, langs []domain.Language) error {
+func (s *SourcesService) RunDay(ctx context.Context, day time.Time, langs []domain.Language, runID string) (*RunReport, error) {
+	started := time.Now().UTC()
+	report := &RunReport{
+		RunID:     runID,
+		DayUTC:    day.UTC().Format("2006-01-02"),
+		StartedAt: started,
+	}
 	if s.MaxPages <= 0 {
 		s.MaxPages = 5
 	}
 	start := day.UTC().Truncate(24 * time.Hour)
 	end := start.Add(24 * time.Hour)
-	runStarted := time.Now().UTC().Truncate(time.Second)
+	runStarted := started.Truncate(time.Second)
+
 	for _, src := range s.Sources {
+		stats := SourceRunStats{Name: src.Name(), FetchedByLang: make(map[string]int)}
 		for _, lang := range langs {
-			if err := s.fetchLanguage(ctx, src, lang, start, end, runStarted); err != nil {
-				return err
+			n, err := s.fetchLanguage(ctx, src, lang, start, end, runStarted)
+			if err != nil {
+				return report, err
+			}
+			stats.FetchedByLang[lang.Code] = n
+		}
+		if !s.SkipArchive {
+			n, err := s.Store.ArchiveVacanciesNotSeenInFetcherRun(ctx, src.Name(), runStarted)
+			if err != nil {
+				return report, fmt.Errorf("%s: archive missing vacancies: %w", src.Name(), err)
+			}
+			stats.Archived = n
+			if n > 0 {
+				metrics.VacanciesArchivedByFetcher.WithLabelValues(src.Name()).Add(float64(n))
 			}
 		}
-		n, err := s.Store.ArchiveVacanciesNotSeenInFetcherRun(ctx, src.Name(), runStarted)
-		if err != nil {
-			return fmt.Errorf("%s: archive missing vacancies: %w", src.Name(), err)
-		}
-		if n > 0 {
-			metrics.VacanciesArchivedByFetcher.WithLabelValues(src.Name()).Add(float64(n))
-		}
+		report.Sources = append(report.Sources, stats)
+
+		s.Log.Info().
+			Str("event", "fetcher_source_complete").
+			Str("run_id", runID).
+			Str("source", src.Name()).
+			Interface("fetched_by_language", stats.FetchedByLang).
+			Int("total_fetched", sumFetched(stats.FetchedByLang)).
+			Int64("archived", stats.Archived).
+			Msg("fetcher source finished")
 	}
-	return nil
+
+	finished := time.Now().UTC()
+	report.FinishedAt = finished
+	report.Duration = finished.Sub(started).Round(time.Millisecond).String()
+	return report, nil
 }
 
-func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, lang domain.Language, from, to time.Time, runStarted time.Time) error {
+func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, lang domain.Language, from, to time.Time, runStarted time.Time) (int, error) {
 	page := 1
 	if src.Name() == "superjob" {
 		page = 0
 	}
+	var total int
 	for i := 0; i < s.MaxPages; i++ {
 		res, err := src.Search(ctx, sources.SearchQuery{
 			Language: lang,
@@ -62,22 +96,26 @@ func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, 
 			PerPage:  100,
 		})
 		if err != nil {
-			return fmt.Errorf("%s %s: %w", src.Name(), lang.Code, err)
+			return total, fmt.Errorf("%s %s: %w", src.Name(), lang.Code, err)
 		}
 		for _, v := range res.Vacancies {
 			if strings.TrimSpace(v.ExternalID) == "" || strings.TrimSpace(v.Title) == "" {
 				continue
 			}
 			key := fmt.Sprintf("src:seen:%s:%s:%d", v.Source, v.ExternalID, lang.ID)
-			if s.RDB != nil {
-				_, err := s.RDB.SetNX(ctx, key, "1", s.RedisTTL).Result()
+			if s.RDB != nil && !s.SkipSeenDedupe {
+				ok, err := s.RDB.SetNX(ctx, key, "1", s.RedisTTL).Result()
 				if err != nil {
-					return err
+					return total, err
+				}
+				if !ok {
+					continue
 				}
 			}
 			if err := s.Store.UpsertVacancy(ctx, toUpsert(v, lang.ID, runStarted)); err != nil {
-				return err
+				return total, err
 			}
+			total++
 			_ = s.Store.InsertSnapshot(ctx, sources.StableID(v.Source, v.ExternalID), time.Now().UTC().Truncate(24*time.Hour), "active", salaryMid(v))
 			metrics.VacanciesFetched.WithLabelValues(lang.Code).Inc()
 		}
@@ -86,7 +124,7 @@ func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, 
 		}
 		page = res.NextPage
 	}
-	return nil
+	return total, nil
 }
 
 func toUpsert(v sources.Vacancy, languageID int32, runStarted time.Time) domain.VacancyUpsert {

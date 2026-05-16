@@ -44,7 +44,7 @@ type TrendPoint struct {
 }
 
 type VacancyRow struct {
-	ID             int64      `json:"id"`
+	ID             int64      `json:"id,string"`
 	Source         string     `json:"source"`
 	ExternalID     string     `json:"external_id"`
 	Name           string     `json:"name"`
@@ -57,11 +57,13 @@ type VacancyRow struct {
 	Employer       *string    `json:"employer_name,omitempty"`
 	Area           *string    `json:"area_name,omitempty"`
 	PublishedAt    *time.Time `json:"published_at,omitempty"`
-	Language       string     `json:"language_code"`
+	LanguageCodes  []string   `json:"language_codes,omitempty"`
+	// MergedVariants is set when this list row combines several DB rows (same title + employer, different cities).
+	MergedVariants *int `json:"merged_variants,omitempty"`
 }
 
 type VacancyDetail struct {
-	ID             int64      `json:"id"`
+	ID             int64      `json:"id,string"`
 	Source         string     `json:"source"`
 	ExternalID     string     `json:"external_id"`
 	Name           string     `json:"name"`
@@ -74,6 +76,6 @@ type VacancyDetail struct {
 	SalaryTo       *float64   `json:"salary_to,omitempty"`
 	SalaryCurrency *string    `json:"salary_currency,omitempty"`
 	PublishedAt    *time.Time `json:"published_at,omitempty"`
-	Language       string     `json:"language_code"`
+	LanguageCodes  []string   `json:"language_codes"`
 	Skills         []string   `json:"skills"`
 }
