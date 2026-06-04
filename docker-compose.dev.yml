@@ -105,6 +105,28 @@ services:
     environment:
       ADMINER_DEFAULT_SERVER: postgres
 
+  # Hourly ingest (fetcher + aggregator). Logs: logs/fetcher.log. Prod: Helm CronJobs.
+  scheduler:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.scheduler
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hhru}:${POSTGRES_PASSWORD:-hhru}@postgres:5432/${POSTGRES_DB:-hhru}?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-hhru}:${RABBITMQ_PASSWORD:-hhru}@rabbitmq:5672/
+      FETCHER_LOG_FILE: /var/log/hhru/fetcher.log
+      SCHEDULER_RUN_ON_START: "0"
+    volumes:
+      - ./logs:/var/log/hhru
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   pg_data:
   grafana_data:

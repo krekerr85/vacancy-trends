@@ -29,6 +29,9 @@ type Vacancy struct {
 	Location    string
 	Description string
 	Conditions  string
+	Experience  string
+	Employment  string
+	Schedule    string
 	Skills      []string
 	SalaryFrom  *float64
 	SalaryTo    *float64

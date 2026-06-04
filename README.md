@@ -113,10 +113,20 @@ helm upgrade --install hhru ./deploy/helm/hhru -n hhru --create-namespace \
 
 Пример [`deploy/argo/hhru-application.yaml`](deploy/argo/hhru-application.yaml) — замените `repoURL` и `values-prod.yaml`.
 
+## Ветки
+
+`main` и `dev` — только через PR из `feature/*` или `fix/*`. Прямой push запрещён (ruleset + CI). Подробнее: [`docs/BRANCHING.md`](docs/BRANCHING.md).
+
+## Деплой на VPS
+
+Полный гайд: **[`docs/DEPLOY-VPS.md`](docs/DEPLOY-VPS.md)** — GitHub Actions, GHCR, `docker-compose.prod.yml`, миграции, HTTPS, backfill.
+
+Кратко: `cp .env.prod.example .env` → `make prod-migrate` → `make prod-up` → `make smoke`.
+
 ## CI/CD
 
-- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): lint, тесты, интеграционные тесты (Docker), сборка и push образов в `ghcr.io/<owner>/hhru-parser-*` на `main`.
-- [`.github/workflows/cd.yml`](.github/workflows/cd.yml): упаковка Helm на git-тег `v*`.
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml): lint, unit/integration-тесты, валидация Compose, push образов (`api`, `fetcher`, `aggregator`, `detailer`, `scheduler`, `web`) в `ghcr.io/<owner>/hhru-parser-*` на `main`.
+- [`.github/workflows/cd.yml`](.github/workflows/cd.yml): Helm-чарт в GitHub Release на git-тег `v*`.
 
 ## Интеграционные тесты
 

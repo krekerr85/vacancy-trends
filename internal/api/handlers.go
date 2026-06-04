@@ -46,7 +46,9 @@ func (h *Handler) Routes() http.Handler {
 		r.Get("/languages", h.withCache(h.languages))
 		r.Get("/trends/count", h.withCache(h.trendCount))
 		r.Get("/trends/salary", h.withCache(h.trendSalary))
+		r.Get("/trends/remote", h.withCache(h.trendRemote))
 		r.Get("/skills/top", h.withCache(h.topSkills))
+		r.Get("/market/overview", h.withCache(h.marketOverview))
 		r.Get("/vacancies", h.withCache(h.vacancies))
 		r.Get("/vacancies/{id}", h.withCache(h.vacancy))
 		r.Get("/vacancies/{source}/{externalID}", h.withCache(h.vacancyBySource))
@@ -93,6 +95,34 @@ func (h *Handler) trendSalary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, pts)
+}
+
+func (h *Handler) trendRemote(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	code := q.Get("language")
+	from, to, ok := parseRange(q)
+	if !ok || code == "" {
+		http.Error(w, "language, from, to (YYYY-MM-DD) required", http.StatusBadRequest)
+		return
+	}
+	pts, err := h.Store.TrendRemotePct(r.Context(), code, from, to)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, pts)
+}
+
+func (h *Handler) marketOverview(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.Store.MarketOverview(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if rows == nil {
+		rows = []domain.LanguageMarketRow{}
+	}
+	writeJSON(w, rows)
 }
 
 func (h *Handler) topSkills(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +174,7 @@ func (h *Handler) vacancies(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	search := strings.TrimSpace(q.Get("q"))
 	filter := postgres.VacancyListFilter{
 		Language:     lang,
 		Source:       src,
@@ -152,7 +183,9 @@ func (h *Handler) vacancies(w http.ResponseWriter, r *http.Request) {
 		Limit:        limit,
 		Offset:       offset,
 		ArchivedOnly: archivedOnly,
-		FairMix:      src == "" && !archivedOnly,
+		FairMix:      src == "" && !archivedOnly && parseTag(q.Get("tag")) == "" && search == "",
+		Tag:          parseTag(q.Get("tag")),
+		Search:       search,
 	}
 	rows, err := h.Store.ListVacancies(r.Context(), filter)
 	if err != nil {
@@ -210,7 +243,7 @@ func (h *Handler) withCache(next http.HandlerFunc) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Bump when JSON shape changes so stale Redis payloads (e.g. legacy [] lists) are not served forever.
-		key := "cache:http:v5:" + r.URL.Path + "?" + r.URL.RawQuery
+		key := "cache:http:v14:" + r.URL.Path + "?" + r.URL.RawQuery
 		ctx := r.Context()
 		val, err := h.Redis.Get(ctx, key).Bytes()
 		if err == nil && len(val) > 0 {
@@ -280,5 +313,14 @@ func parseArchivedQuery(v string) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func parseTag(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "remote", "hybrid", "office", "full", "noexp", "rf":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return ""
 	}
 }

@@ -1,0 +1,3 @@
+# UTC — same cadence as deploy/helm/hhru/values.yaml
+0 */6 * * * /usr/local/bin/run-fetcher-today.sh
+15 4 * * * /usr/local/bin/run-aggregator.sh

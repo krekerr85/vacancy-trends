@@ -12,6 +12,7 @@ import { LanguagePage } from './pages/Language';
 import { ComparePage } from './pages/Compare';
 import { VacancyDetailPage } from './pages/VacancyDetail';
 import { VacanciesPage } from './pages/Vacancies';
+import { MarketPage } from './pages/Market';
 import { VacanciesArchivePage } from './pages/VacanciesArchive';
 
 const queryClient = new QueryClient();
@@ -31,20 +32,27 @@ const rootRoute = createRootRoute({
         aria-hidden
       />
       <header className="sticky top-0 z-10 border-b border-zinc-200/90 bg-white/85 backdrop-blur-md shadow-sm shadow-zinc-200/50">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3">
+        <div className="mx-auto flex max-w-[90rem] flex-wrap items-center justify-between gap-4 px-4 py-3">
           <Link to="/" className="text-lg font-semibold tracking-tight text-zinc-900 no-underline">
             Vacancy trends
           </Link>
           <nav className="flex flex-wrap gap-1">
             <Link to="/" className={navLink} activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}>
-              Dashboard
+              Языки
+            </Link>
+            <Link
+              to="/market"
+              className={navLink}
+              activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
+            >
+              Обзор рынка
             </Link>
             <Link
               to="/compare"
               className={navLink}
               activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
             >
-              Compare
+              Сравнение
             </Link>
             <Link
               to="/vacancies"
@@ -52,19 +60,19 @@ const rootRoute = createRootRoute({
               activeOptions={{ exact: true }}
               activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
             >
-              Vacancies
+              Вакансии
             </Link>
             <Link
               to="/vacancies/archive"
               className={navLink}
               activeProps={{ className: `${navLink} bg-sky-100 text-sky-900` }}
             >
-              Archive
+              Архив
             </Link>
           </nav>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-10">
+      <main className="mx-auto max-w-[90rem] px-4 py-10">
         <Outlet />
       </main>
     </div>
@@ -81,6 +89,12 @@ const languageRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/language/$code',
   component: LanguagePage,
+});
+
+const marketRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/market',
+  component: MarketPage,
 });
 
 const compareRoute = createRoute({
@@ -109,6 +123,7 @@ const vacancyDetailRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   indexRoute,
+  marketRoute,
   languageRoute,
   compareRoute,
   vacanciesRoute,

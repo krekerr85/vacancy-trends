@@ -1,0 +1,59 @@
+# Enforce: no direct pushes to main/dev; PRs only from feature/* or fix/*.
+# Pair with repository ruleset (scripts/setup-branch-protection.sh) to block direct git push.
+
+name: Branch policy
+
+on:
+  pull_request:
+    branches: [main, dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, dev]
+
+jobs:
+  pr-source-branch:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require feature/* or fix/* (or dependabot)
+        shell: bash
+        run: |
+          branch="${{ github.head_ref }}"
+          if [[ "$branch" =~ ^(feature|fix)/ ]]; then
+            echo "Allowed source branch: $branch → ${{ github.base_ref }}"
+            exit 0
+          fi
+          if [[ "$branch" =~ ^dependabot/ ]]; then
+            echo "Dependabot branch allowed: $branch"
+            exit 0
+          fi
+          echo "::error::Pull requests to '${{ github.base_ref }}' must come from feature/* or fix/* branches. Got: '$branch'"
+          echo "::error::Create a branch: git checkout -b feature/my-change dev"
+          exit 1
+
+  # Fails CI on direct push (merge commits from merged PRs are allowed).
+  block-direct-push:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject direct push to protected branch
+        shell: bash
+        run: |
+          msg="${{ github.event.head_commit.message }}"
+          # Merge/squash/rebase from GitHub PR UI
+          if [[ "$msg" =~ ^Merge\ pull\ request\ # ]]; then
+            echo "Allowed: PR merge commit"
+            exit 0
+          fi
+          if [[ "$msg" =~ \(\#[0-9]+\)$ ]]; then
+            echo "Allowed: squash/rebase merge from PR"
+            exit 0
+          fi
+          # Dependabot merge
+          if [[ "$msg" =~ ^Bump\  ]] || [[ "$msg" =~ dependabot ]]; then
+            echo "Allowed: dependency bot merge"
+            exit 0
+          fi
+          echo "::error::Direct push to '${{ github.ref_name }}' is not allowed."
+          echo "::error::Use a feature/* or fix/* branch and open a Pull Request."
+          exit 1

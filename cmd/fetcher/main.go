@@ -30,6 +30,7 @@ func main() {
 	todayFlag := flag.Bool("today", false, "use today's UTC calendar day (for hourly / frequent runs)")
 	fromFlag := flag.String("from", "", "UTC first day YYYY-MM-DD (inclusive backfill; use with -to, not with -day/-today)")
 	toFlag := flag.String("to", "", "UTC last day YYYY-MM-DD (inclusive backfill; use with -from)")
+	daysFlag := flag.Int("days", 0, "backfill last N UTC calendar days inclusive through today (e.g. 30 for one month; not with -today/-day/-from/-to)")
 	flag.Parse()
 
 	cfg, err := config.Load("")
@@ -51,6 +52,16 @@ func main() {
 	var days []time.Time
 	var rangeBackfill bool
 	switch {
+	case *daysFlag > 0:
+		if *fromFlag != "" || *toFlag != "" || *todayFlag || *dayFlag != "" {
+			log.Fatal().Msg("-days cannot be combined with -from/-to, -today, or -day")
+		}
+		rangeBackfill = true
+		to := time.Now().UTC().Truncate(24 * time.Hour)
+		from := to.AddDate(0, 0, -(*daysFlag - 1))
+		for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+			days = append(days, d)
+		}
 	case (*fromFlag != "") != (*toFlag != ""):
 		log.Fatal().Msg("-from and -to must be used together")
 	case *fromFlag != "":
@@ -137,7 +148,8 @@ func main() {
 		svc.MaxPages = 5
 	}
 	svc.SkipSeenDedupe = rangeBackfill
-	svc.SkipArchive = rangeBackfill
+	// -today only loads today's publications; archiving would mark the whole catalog stale.
+	svc.SkipArchive = rangeBackfill || *todayFlag
 
 	var totalFetched int
 	var totalArchived int64

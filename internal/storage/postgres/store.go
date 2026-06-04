@@ -145,6 +145,19 @@ func (s *Store) UpsertVacancy(ctx context.Context, v domain.VacancyUpsert) error
 	return tx.Commit(ctx)
 }
 
+// TouchVacancyLastSeenOpenFetch marks a vacancy as seen in the current fetcher run (un-archives if needed).
+func (s *Store) TouchVacancyLastSeenOpenFetch(ctx context.Context, vacancyID int64, runStarted time.Time) error {
+	t := runStarted.UTC().Truncate(time.Second)
+	_, err := s.pool.Exec(ctx, `
+		UPDATE vacancies SET
+			last_seen_open_fetch_at = $2,
+			archived = false,
+			updated_at = now()
+		WHERE id = $1`,
+		vacancyID, t)
+	return err
+}
+
 // ArchiveVacanciesNotSeenInFetcherRun marks vacancies closed when they were seen in an earlier fetcher run
 // but did not appear in the current run's aggregated search results for this source.
 func (s *Store) ArchiveVacanciesNotSeenInFetcherRun(ctx context.Context, source string, runStarted time.Time) (int64, error) {
@@ -402,9 +415,9 @@ func (s *Store) TopSkills(ctx context.Context, languageCode string, statDate tim
 	return out, rows.Err()
 }
 
-// fairMixPerSourceCap is how many rows per source participate in the merged "all sources" list (then sorted globally).
-// Must match listVacanciesFairMix and countVacanciesFairMix.
-const fairMixPerSourceCap = 400
+// fairMixPerSourceCap limits how many newest rows per source enter the merged "all sources" list
+// (prevents one board from filling every page). Must be high enough for month backfills; list total uses full dedup count.
+const fairMixPerSourceCap = 2500
 
 type VacancyListFilter struct {
 	Language string
@@ -418,6 +431,10 @@ type VacancyListFilter struct {
 	// FairMix: when true with Source empty, cap rows per source so one board cannot fill the whole page
 	// (Habr dates are often newer than Remote OK / Arbeitnow, which previously hid foreign boards in LIMIT n).
 	FairMix bool
+	// Tag filters vacancies by work format / experience slug (remote, hybrid, office, full, noexp, rf).
+	Tag string
+	// Search is a free-text query (multi-word AND across title, company, location, description, skills).
+	Search string
 }
 
 func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domain.VacancyRow, error) {
@@ -431,18 +448,29 @@ func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domai
 		f.Offset = 0
 	}
 
-	if f.FairMix && f.Source == "" && !f.ArchivedOnly {
+	if f.FairMix && f.Source == "" && !f.ArchivedOnly && f.Tag == "" && strings.TrimSpace(f.Search) == "" {
 		return s.listVacanciesFairMix(ctx, f)
 	}
 
 	archived := f.ArchivedOnly
-	rows, err := s.pool.Query(ctx, `
+	tagClause := vacancyTagSQLFilter(f.Tag)
+	words := ParseSearchWords(f.Search)
+	searchClause, searchArgs := searchFilterSQL(words, 6)
+	rankExpr := searchRankSQL(words, 6, "p.")
+	args := []any{f.Language, f.Source, f.From, f.To, archived}
+	args = append(args, searchArgs...)
+	args = append(args, f.Limit, f.Offset)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		WITH base AS (
 			SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, '') AS url,
 				COALESCE(v.company_name, e.name) AS disp_company,
 				COALESCE(v.location, a.name) AS disp_loc,
 				v.salary_from, v.salary_to, v.salary_currency, e.name AS ename, a.name AS aname,
-				v.published_at, v.updated_at, v.employer_id,
+				COALESCE(v.experience, '') AS experience,
+				COALESCE(v.employment, '') AS employment,
+				COALESCE(v.schedule, '') AS schedule,
+				COALESCE(v.published_at, v.created_at, v.updated_at) AS published_at,
+				v.updated_at, v.employer_id,
 				COALESCE((
 					SELECT string_agg(l2.code, ',' ORDER BY l2.code)
 					FROM vacancy_languages vl2
@@ -463,7 +491,7 @@ func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domai
 				)
 				AND ($2 = '' OR lower(trim(v.source)) = lower(trim($2::text)))
 				AND ($3::date IS NULL OR v.published_at >= $3::date)
-				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
+				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))%s%s
 		),
 		ranked AS (
 			SELECT b.*,
@@ -489,12 +517,13 @@ func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domai
 		SELECT p.id, p.source, p.external_id, p.name, p.url,
 			p.disp_company, p.disp_loc, p.salary_from, p.salary_to, p.salary_currency, p.ename,
 			COALESCE(NULLIF(a.merged_areas, ''), NULLIF(trim(COALESCE(p.aname, p.disp_loc, '')), '')) AS area_out,
+			p.experience, p.employment, p.schedule,
 			p.published_at, p.lang_codes_joined, p.grp_n
 		FROM pick p
 		LEFT JOIN areas a ON a.source = p.source AND a.dedupe_title = p.dedupe_title
 			AND a.dedupe_eid = p.dedupe_eid AND a.dedupe_co = p.dedupe_co
-		ORDER BY COALESCE(p.published_at, p.updated_at) DESC NULLS LAST
-		LIMIT $6 OFFSET $7`, f.Language, f.Source, f.From, f.To, archived, f.Limit, f.Offset)
+		ORDER BY (%s) DESC, COALESCE(p.published_at, p.updated_at) DESC NULLS LAST
+		LIMIT $7 OFFSET $8`, tagClause, searchClause, rankExpr), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -503,13 +532,15 @@ func (s *Store) ListVacancies(ctx context.Context, f VacancyListFilter) ([]domai
 }
 
 func (s *Store) CountVacancies(ctx context.Context, f VacancyListFilter) (int64, error) {
-	if f.FairMix && f.Source == "" && !f.ArchivedOnly {
-		return s.countVacanciesFairMix(ctx, f)
-	}
-
+	// FairMix caps only the list window per source; total is always the full deduplicated set.
 	archived := f.ArchivedOnly
+	tagClause := vacancyTagSQLFilter(f.Tag)
+	words := ParseSearchWords(f.Search)
+	searchClause, searchArgs := searchFilterSQL(words, 6)
 	var n int64
-	err := s.pool.QueryRow(ctx, `
+	countArgs := []any{f.Language, f.Source, f.From, f.To, archived}
+	countArgs = append(countArgs, searchArgs...)
+	err := s.pool.QueryRow(ctx, fmt.Sprintf(`
 		WITH base AS (
 			SELECT v.id, v.source,
 				lower(trim(v.name)) AS dedupe_title,
@@ -517,6 +548,7 @@ func (s *Store) CountVacancies(ctx context.Context, f VacancyListFilter) (int64,
 				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co
 			FROM vacancies v
 			LEFT JOIN employers e ON e.id = v.employer_id
+			LEFT JOIN areas a ON a.id = v.area_id
 			WHERE v.archived = $5::bool
 				AND EXISTS (
 					SELECT 1 FROM vacancy_languages vl
@@ -525,62 +557,27 @@ func (s *Store) CountVacancies(ctx context.Context, f VacancyListFilter) (int64,
 				)
 				AND ($2 = '' OR lower(trim(v.source)) = lower(trim($2::text)))
 				AND ($3::date IS NULL OR v.published_at >= $3::date)
-				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))
+				AND ($4::date IS NULL OR v.published_at < ($4::date + interval '1 day'))%s%s
 		),
 		dedup AS (SELECT DISTINCT source, dedupe_title, dedupe_eid, dedupe_co FROM base)
-		SELECT COUNT(*) FROM dedup`,
-		f.Language, f.Source, f.From, f.To, archived).Scan(&n)
-	return n, err
-}
-
-func (s *Store) countVacanciesFairMix(ctx context.Context, f VacancyListFilter) (int64, error) {
-	var n int64
-	err := s.pool.QueryRow(ctx, `
-		WITH raw AS (
-			SELECT v.id, v.source,
-				lower(trim(v.name)) AS dedupe_title,
-				COALESCE(v.employer_id, 0)::bigint AS dedupe_eid,
-				lower(trim(COALESCE(v.company_name, e.name, ''))) AS dedupe_co,
-				COALESCE(v.published_at, v.updated_at) AS sort_ts
-			FROM vacancies v
-			LEFT JOIN employers e ON e.id = v.employer_id
-			WHERE NOT v.archived
-				AND EXISTS (
-					SELECT 1 FROM vacancy_languages vl
-					JOIN languages l ON l.id = vl.language_id
-					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
-				)
-				AND ($2::date IS NULL OR v.published_at >= $2::date)
-				AND ($3::date IS NULL OR v.published_at < ($3::date + interval '1 day'))
-		),
-		dedup AS (
-			SELECT r.*,
-				ROW_NUMBER() OVER (
-					PARTITION BY r.source, r.dedupe_title, r.dedupe_eid, r.dedupe_co
-					ORDER BY r.sort_ts DESC NULLS LAST, r.id DESC
-				) AS grp_rn
-			FROM raw r
-		),
-		pick AS (SELECT * FROM dedup WHERE grp_rn = 1),
-		ranked AS (
-			SELECT id, source, sort_ts,
-				ROW_NUMBER() OVER (PARTITION BY source ORDER BY sort_ts DESC NULLS LAST) AS src_rn
-			FROM pick
-		)
-		SELECT COUNT(*) FROM ranked WHERE src_rn <= $4::int`,
-		f.Language, f.From, f.To, fairMixPerSourceCap).Scan(&n)
+		SELECT COUNT(*) FROM dedup`, tagClause, searchClause), countArgs...).Scan(&n)
 	return n, err
 }
 
 // listVacanciesFairMix takes up to fairMixPerSourceCap merged rows per source, merges by date, then paginates.
 func (s *Store) listVacanciesFairMix(ctx context.Context, f VacancyListFilter) ([]domain.VacancyRow, error) {
-	rows, err := s.pool.Query(ctx, `
+	tagClause := vacancyTagSQLFilter(f.Tag)
+	rows, err := s.pool.Query(ctx, fmt.Sprintf(`
 		WITH raw AS (
 			SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, '') AS url,
 				COALESCE(v.company_name, e.name) AS disp_company,
 				COALESCE(v.location, a.name) AS disp_loc,
 				v.salary_from, v.salary_to, v.salary_currency, e.name AS ename, a.name AS aname,
-				v.published_at, COALESCE(v.published_at, v.updated_at) AS sort_ts,
+				COALESCE(v.experience, '') AS experience,
+				COALESCE(v.employment, '') AS employment,
+				COALESCE(v.schedule, '') AS schedule,
+				COALESCE(v.published_at, v.created_at, v.updated_at) AS published_at,
+				COALESCE(v.published_at, v.created_at, v.updated_at) AS sort_ts,
 				v.employer_id,
 				COALESCE((
 					SELECT string_agg(l2.code, ',' ORDER BY l2.code)
@@ -601,7 +598,7 @@ func (s *Store) listVacanciesFairMix(ctx context.Context, f VacancyListFilter) (
 					WHERE vl.vacancy_id = v.id AND ($1 = '' OR l.code = $1)
 				)
 				AND ($2::date IS NULL OR v.published_at >= $2::date)
-				AND ($3::date IS NULL OR v.published_at < ($3::date + interval '1 day'))
+				AND ($3::date IS NULL OR v.published_at < ($3::date + interval '1 day'))%s
 		),
 		dedup_ranked AS (
 			SELECT r.*,
@@ -628,6 +625,7 @@ func (s *Store) listVacanciesFairMix(ctx context.Context, f VacancyListFilter) (
 			SELECT p.id, p.source, p.external_id, p.name, p.url, p.disp_company, p.disp_loc,
 				p.salary_from, p.salary_to, p.salary_currency, p.ename,
 				COALESCE(NULLIF(a.merged_areas, ''), NULLIF(trim(COALESCE(p.aname, p.disp_loc, '')), '')) AS area_out,
+				p.experience, p.employment, p.schedule,
 				p.published_at, p.sort_ts, p.lang_codes_joined, p.grp_n
 			FROM pick p
 			LEFT JOIN areas a ON a.source = p.source AND a.dedupe_title = p.dedupe_title
@@ -641,11 +639,12 @@ func (s *Store) listVacanciesFairMix(ctx context.Context, f VacancyListFilter) (
 			FROM merged m
 		)
 		SELECT id, source, external_id, name, url, disp_company, disp_loc,
-			salary_from, salary_to, salary_currency, ename, area_out, published_at, lang_codes_joined, grp_n
+			salary_from, salary_to, salary_currency, ename, area_out, experience, employment, schedule,
+			published_at, lang_codes_joined, grp_n
 		FROM ranked
 		WHERE src_rn <= $4::int
 		ORDER BY sort_ts DESC NULLS LAST
-		LIMIT $5 OFFSET $6`,
+		LIMIT $5 OFFSET $6`, tagClause),
 		f.Language, f.From, f.To, fairMixPerSourceCap, f.Limit, f.Offset)
 	if err != nil {
 		return nil, err
@@ -661,17 +660,20 @@ func scanVacancyRows(rows pgx.Rows) ([]domain.VacancyRow, error) {
 		var langJoined string
 		var areaOut string
 		var grpN int32
+		var experience, employment, schedule string
 		var dispCompany, dispLoc sql.NullString
-		if err := rows.Scan(&r.ID, &r.Source, &r.ExternalID, &r.Name, &r.URL, &dispCompany, &dispLoc, &r.SalaryFrom, &r.SalaryTo, &r.SalaryCurrency, &r.Employer, &areaOut, &r.PublishedAt, &langJoined, &grpN); err != nil {
+		if err := rows.Scan(&r.ID, &r.Source, &r.ExternalID, &r.Name, &r.URL, &dispCompany, &dispLoc, &r.SalaryFrom, &r.SalaryTo, &r.SalaryCurrency, &r.Employer, &areaOut, &experience, &employment, &schedule, &r.PublishedAt, &langJoined, &grpN); err != nil {
 			return nil, err
 		}
 		if dispCompany.Valid && strings.TrimSpace(dispCompany.String) != "" {
 			s := dispCompany.String
 			r.CompanyName = &s
 		}
+		loc := ""
 		if dispLoc.Valid && strings.TrimSpace(dispLoc.String) != "" {
 			s := dispLoc.String
 			r.Location = &s
+			loc = s
 		}
 		r.LanguageCodes = splitLanguageCodes(langJoined)
 		if areaOut != "" {
@@ -679,12 +681,22 @@ func scanVacancyRows(rows pgx.Rows) ([]domain.VacancyRow, error) {
 			r.Area = &s
 			if grpN > 1 {
 				r.Location = &s
+				loc = s
+			} else if loc == "" {
+				loc = s
 			}
 		}
 		if grpN > 1 {
 			n := int(grpN)
 			r.MergedVariants = &n
 		}
+		r.Tags = domain.VacancyTags(domain.VacancyTagInput{
+			Source:     r.Source,
+			Schedule:   schedule,
+			Employment: employment,
+			Experience: experience,
+			Location:   loc,
+		})
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -719,7 +731,9 @@ func (s *Store) getVacancy(ctx context.Context, where string, args ...any) (*dom
 	var v domain.VacancyDetail
 	query := fmt.Sprintf(`
 		SELECT v.id, v.source, v.external_id, v.name, COALESCE(v.url, ''), COALESCE(v.company_name, e.name), COALESCE(v.location, a.name),
-			v.description, v.conditions, v.salary_from, v.salary_to, v.salary_currency, v.published_at,
+			v.description, v.conditions, v.salary_from, v.salary_to, v.salary_currency,
+			COALESCE(v.experience, ''), COALESCE(v.employment, ''), COALESCE(v.schedule, ''),
+			COALESCE(v.published_at, v.created_at, v.updated_at) AS published_at,
 			COALESCE((
 				SELECT string_agg(l2.code, ',' ORDER BY l2.code)
 				FROM vacancy_languages vl2
@@ -733,9 +747,11 @@ func (s *Store) getVacancy(ctx context.Context, where string, args ...any) (*dom
 		ORDER BY v.updated_at DESC NULLS LAST
 		LIMIT 1`, where)
 	var langJoined string
+	var experience, employment, schedule string
 	err := s.pool.QueryRow(ctx, query, args...).Scan(
 		&v.ID, &v.Source, &v.ExternalID, &v.Name, &v.URL, &v.CompanyName, &v.Location,
-		&v.Description, &v.Conditions, &v.SalaryFrom, &v.SalaryTo, &v.SalaryCurrency, &v.PublishedAt, &langJoined,
+		&v.Description, &v.Conditions, &v.SalaryFrom, &v.SalaryTo, &v.SalaryCurrency,
+		&experience, &employment, &schedule, &v.PublishedAt, &langJoined,
 	)
 	if err != nil {
 		return nil, err
@@ -756,7 +772,79 @@ func (s *Store) getVacancy(ctx context.Context, where string, args ...any) (*dom
 	if v.Skills == nil {
 		v.Skills = []string{}
 	}
+	loc := ""
+	if v.Location != nil {
+		loc = *v.Location
+	}
+	desc := ""
+	if v.Description != nil {
+		desc = *v.Description
+	}
+	cond := ""
+	if v.Conditions != nil {
+		cond = *v.Conditions
+	}
+	v.Tags = domain.VacancyTags(domain.VacancyTagInput{
+		Source:      v.Source,
+		Schedule:    schedule,
+		Employment:  employment,
+		Experience:  experience,
+		Location:    loc,
+		Description: desc,
+		Conditions:  cond,
+	})
 	return &v, rows.Err()
+}
+
+// HHVacancyRef is a row needing GET /vacancies/{id} for description backfill.
+type HHVacancyRef struct {
+	ID         int64
+	ExternalID string
+}
+
+// ListHHVacanciesForDetails returns hh.ru rows to refresh description/conditions.
+// When missingOnly is false, all active hh rows are returned (reformat).
+func (s *Store) ListHHVacanciesForDetails(ctx context.Context, missingOnly bool) ([]HHVacancyRef, error) {
+	q := `
+		SELECT id, external_id
+		FROM vacancies
+		WHERE lower(trim(source)) = 'hh' AND NOT archived`
+	if missingOnly {
+		q += ` AND (description IS NULL OR trim(description) = '')`
+	}
+	q += ` ORDER BY updated_at DESC`
+	rows, err := s.pool.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HHVacancyRef
+	for rows.Next() {
+		var r HHVacancyRef
+		if err := rows.Scan(&r.ID, &r.ExternalID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// UpdateVacancyHHDetail sets description, conditions, and hh.ru meta fields for an existing vacancy row.
+func (s *Store) UpdateVacancyHHDetail(ctx context.Context, vacancyID int64, description, conditions, experience, employment, schedule string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE vacancies SET description = $2, conditions = $3,
+			experience = $4, employment = $5, schedule = $6, updated_at = now()
+		WHERE id = $1`,
+		vacancyID, nullStr(description), nullStr(conditions), nullStr(experience), nullStr(employment), nullStr(schedule))
+	return err
+}
+
+// UpdateVacancyDescription sets description and conditions for an existing vacancy row.
+func (s *Store) UpdateVacancyDescription(ctx context.Context, vacancyID int64, description, conditions string) error {
+	_, err := s.pool.Exec(ctx, `
+		UPDATE vacancies SET description = $2, conditions = $3, updated_at = now()
+		WHERE id = $1`, vacancyID, nullStr(description), nullStr(conditions))
+	return err
 }
 
 // DebugJSON stores arbitrary debug blob - not used; keep JSON helper

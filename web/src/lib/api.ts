@@ -18,6 +18,36 @@ export type Language = {
 
 export type TrendPoint = { date: string; value: number };
 
+export type LanguageMarketRow = {
+  code: string;
+  display_name: string;
+  active_now: number;
+  total_daily: number;
+  total_daily_prev_30d: number;
+  new_30d: number;
+  median_salary_rub?: number | null;
+  with_salary: number;
+  remote_count: number;
+  no_exp_count: number;
+  remote_pct: number;
+  no_exp_pct: number;
+  salary_coverage_pct: number;
+  growth_30d_pct: number;
+};
+
+/** Vacancy list tag filter slugs (API query `tag`). */
+export type VacancyTagFilter = '' | 'remote' | 'hybrid' | 'office' | 'full' | 'noexp' | 'rf';
+
+export const VACANCY_TAG_OPTIONS: { slug: VacancyTagFilter; label: string }[] = [
+  { slug: '', label: 'Все теги' },
+  { slug: 'remote', label: 'Удалёнка' },
+  { slug: 'hybrid', label: 'Гибрид' },
+  { slug: 'office', label: 'Офис' },
+  { slug: 'full', label: 'Полная занятость' },
+  { slug: 'noexp', label: 'Без опыта' },
+  { slug: 'rf', label: 'Только РФ' },
+];
+
 export type VacancyRow = {
   /** Snowflake-style int64: API uses JSON string to avoid precision loss in JS. */
   id: string | number;
@@ -34,6 +64,7 @@ export type VacancyRow = {
   area_name?: string | null;
   published_at?: string | null;
   language_codes?: string[];
+  tags?: string[];
   /** Legacy cached API rows (Redis) may only have this field. */
   language_code?: string;
   merged_variants?: number;
@@ -85,8 +116,11 @@ export async function fetchVacancyListPage(opts: {
   source?: string;
   from?: string;
   to?: string;
+  /** Free-text search (multi-word AND across title, company, location, description, skills). */
+  q?: string;
   /** When true, list archived vacancies only (`archived=true` on API). */
   archived?: boolean;
+  tag?: VacancyTagFilter;
   page: number;
   pageSize: number;
 }): Promise<VacancyListResponse> {
@@ -96,7 +130,9 @@ export async function fetchVacancyListPage(opts: {
   if (opts.source) params.set('source', opts.source);
   if (opts.from) params.set('from', opts.from);
   if (opts.to) params.set('to', opts.to);
+  if (opts.q?.trim()) params.set('q', opts.q.trim());
   if (opts.archived) params.set('archived', 'true');
+  if (opts.tag) params.set('tag', opts.tag);
   params.set('limit', String(pageSize));
   params.set('offset', String((page - 1) * pageSize));
   const raw = await apiGet<unknown>(`/api/v1/vacancies?${params.toString()}`);
@@ -109,7 +145,9 @@ export async function findLastVacancyPageNumber(opts: {
   source?: string;
   from?: string;
   to?: string;
+  q?: string;
   archived?: boolean;
+  tag?: VacancyTagFilter;
   pageSize: number;
 }): Promise<number> {
   const { pageSize } = opts;

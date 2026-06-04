@@ -1,0 +1,19 @@
+# DOMAIN and ACME_EMAIL from environment (docker-compose.prod.yml).
+{$DOMAIN} {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+	handle /healthz {
+		reverse_proxy api:8080
+	}
+	handle /metrics {
+		reverse_proxy api:8080
+	}
+	handle {
+		reverse_proxy web:80
+	}
+
+	{$TLS_BLOCK}
+}
