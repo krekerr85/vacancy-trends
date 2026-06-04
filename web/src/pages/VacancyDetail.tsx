@@ -1,6 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { apiGet, type VacancyDetail } from '../lib/api';
+import { StructuredText } from '../components/StructuredText';
+import { VacancyTags } from '../components/VacancyTags';
+import { classifyVacancyRole, vacancyRoleLabel } from '../lib/vacancyRole';
 
 export function VacancyDetailPage() {
   const { source, externalId } = useParams({ from: '/vacancies/$source/$externalId' });
@@ -22,6 +25,8 @@ export function VacancyDetailPage() {
   const v = vacancyQ.data;
   if (!v) return null;
 
+  const role = classifyVacancyRole(v.name);
+
   return (
     <div className="space-y-5">
       <Link to="/vacancies" className="text-sm font-medium text-sky-700 no-underline hover:text-sky-900">
@@ -31,10 +36,18 @@ export function VacancyDetailPage() {
       <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-wide text-zinc-500">
           <span>{v.source}</span>
+          {role ? (
+            <span className="normal-case text-sky-700">{vacancyRoleLabel[role]}</span>
+          ) : null}
           <span>#{v.external_id || v.id}</span>
           <span>{v.published_at?.slice(0, 10) ?? 'date unknown'}</span>
         </div>
         <h1 className="text-2xl font-bold text-zinc-900">{v.name}</h1>
+        {v.tags && v.tags.length > 0 ? (
+          <div className="mt-3">
+            <VacancyTags tags={v.tags} />
+          </div>
+        ) : null}
         <div className="mt-4 grid gap-3 text-sm text-zinc-700 sm:grid-cols-2">
           <Info label="Company" value={v.company_name ?? v.employer_name} />
           <Info label="Location" value={v.location ?? v.area_name} />
@@ -43,7 +56,6 @@ export function VacancyDetailPage() {
             value={(v.language_codes?.length ?? 0) === 0 ? undefined : (v.language_codes ?? []).join(', ')}
           />
           <Info label="Salary" value={formatSalary(v)} />
-          <Info label="Conditions" value={v.conditions} />
         </div>
         {v.url && (
           <a
@@ -75,10 +87,15 @@ export function VacancyDetailPage() {
 
       <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
         <h2 className="mb-3 text-lg font-semibold text-zinc-900">Description</h2>
-        <p className="whitespace-pre-wrap leading-relaxed text-zinc-700">
-          {v.description || 'No description'}
-        </p>
+        <StructuredText text={v.description} empty="No description" />
       </section>
+
+      {(v.conditions?.trim() ?? '') !== '' && (
+        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+          <h2 className="mb-3 text-lg font-semibold text-zinc-900">Conditions & benefits</h2>
+          <StructuredText text={v.conditions} />
+        </section>
+      )}
     </div>
   );
 }

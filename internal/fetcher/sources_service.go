@@ -109,6 +109,8 @@ func (s *SourcesService) fetchLanguage(ctx context.Context, src sources.Source, 
 					return total, err
 				}
 				if !ok {
+					// Still in search results — bump last_seen so archive pass does not close it.
+					_ = s.Store.TouchVacancyLastSeenOpenFetch(ctx, sources.StableID(v.Source, v.ExternalID), runStarted)
 					continue
 				}
 			}
@@ -140,6 +142,9 @@ func toUpsert(v sources.Vacancy, languageID int32, runStarted time.Time) domain.
 		Location:            v.Location,
 		Description:         v.Description,
 		Conditions:          v.Conditions,
+		Experience:          v.Experience,
+		Employment:          v.Employment,
+		Schedule:            v.Schedule,
 		SalaryFrom:          v.SalaryFrom,
 		SalaryTo:            v.SalaryTo,
 		SalaryCur:           strings.ToUpper(v.Currency),

@@ -210,7 +210,8 @@ func (s *Source) Search(ctx context.Context, q sources.SearchQuery) (*sources.Se
 		}
 		if s.fetchDetail {
 			if det, _, err := s.api.GetVacancy(ctx, id); err == nil {
-				v.Description = strings.TrimSpace(det.Description)
+				v.Description, v.Conditions = sources.ParseHHVacancyHTML(det.Description)
+				v.Experience, v.Employment, v.Schedule = hhclient.VacancyMetaIDs(det)
 			}
 		}
 		vacancies = append(vacancies, v)

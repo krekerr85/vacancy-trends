@@ -5,6 +5,9 @@ on:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   helm-release:
     runs-on: ubuntu-latest
@@ -12,8 +15,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Package Helm chart
         run: |
-          helm package deploy/helm/hhru --version "${GITHUB_REF_NAME#v}"
+          VERSION="${GITHUB_REF_NAME#v}"
+          helm package deploy/helm/hhru --version "$VERSION" --app-version "$VERSION"
+          ls -la hhru-*.tgz
+      - name: Upload chart to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: hhru-*.tgz
+          generate_release_notes: true
       - name: Summary
         run: |
-          echo "Packaged chart for tag ${GITHUB_REF_NAME}. Upload to OCI registry or attach to GitHub Release in a follow-up step."
-          echo "Example: helm upgrade --install hhru ./hhru-*.tgz -n hhru --create-namespace -f deploy/helm/hhru/values-prod.yaml"
+          echo "Helm chart attached to release ${GITHUB_REF_NAME}."
+          echo "VPS Compose deploy: docs/DEPLOY-VPS.md"

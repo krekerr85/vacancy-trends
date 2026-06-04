@@ -1,0 +1,21 @@
+FROM golang:1.25-bookworm AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/fetcher ./cmd/fetcher \
+	&& CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/aggregator ./cmd/aggregator
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+	&& apt-get install -y --no-install-recommends ca-certificates curl util-linux \
+	&& curl -fsSL https://github.com/aptible/supercronic/releases/download/v0.2.33/supercronic-linux-amd64 \
+		-o /usr/local/bin/supercronic \
+	&& chmod +x /usr/local/bin/supercronic \
+	&& rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/fetcher /out/aggregator /usr/local/bin/
+COPY deploy/cron/crontab.dev /etc/crontab
+COPY deploy/cron/run-ingest-today.sh deploy/cron/run-fetcher-today.sh deploy/cron/cron-heartbeat.sh deploy/cron/entrypoint.sh /usr/local/bin/
+RUN sed -i 's/\r$//' /usr/local/bin/*.sh /etc/crontab \
+	&& chmod +x /usr/local/bin/run-ingest-today.sh /usr/local/bin/run-fetcher-today.sh /usr/local/bin/cron-heartbeat.sh /usr/local/bin/entrypoint.sh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -6,12 +6,22 @@ import {
   fetchVacancyListPage,
   findLastVacancyPageNumber,
   VACANCY_LIST_TOTAL_UNKNOWN,
+  VACANCY_TAG_OPTIONS,
   type Language,
   type VacancyRow,
+  type VacancyTagFilter,
 } from '../lib/api';
+import { classifyVacancyRole, vacancyRoleLabel } from '../lib/vacancyRole';
+import { VacancyTags } from '../components/VacancyTags';
 
 const btnClass =
   'rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm font-medium text-zinc-800 shadow-sm transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-40';
+
+/** Table cells: allow wrap for title + tags. */
+const tdClass = 'px-2.5 py-2.5 align-top text-base';
+const tdNowrapClass = 'whitespace-nowrap px-2.5 py-2.5 align-middle text-base';
+const tdSalaryClass = 'whitespace-nowrap px-2.5 py-2.5 align-middle text-sm tabular-nums text-zinc-700';
+const thClass = 'whitespace-nowrap px-2.5 py-2.5 text-left text-sm font-semibold uppercase tracking-wide text-zinc-500';
 
 const pageNumBtn = (active: boolean) =>
   [
@@ -62,20 +72,34 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
   const [source, setSource] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [tag, setTag] = useState<VacancyTagFilter>('');
+  const [searchDraft, setSearchDraft] = useState('');
+  const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [jumpDraft, setJumpDraft] = useState('1');
   const [findingLast, setFindingLast] = useState(false);
   const pageSize = 50;
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearch(searchDraft.trim()), 350);
+    return () => window.clearTimeout(t);
+  }, [searchDraft]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [lang, source, from, to, tag, archived, search]);
+
   const vacQ = useQuery({
-    queryKey: ['vacancies', archived, lang, source, from, to, page, pageSize],
+    queryKey: ['vacancies', archived, lang, source, from, to, tag, search, page, pageSize],
     queryFn: () =>
       fetchVacancyListPage({
         language: lang || undefined,
         source: source || undefined,
         from: from || undefined,
         to: to || undefined,
+        q: search || undefined,
         archived: archived || undefined,
+        tag: tag || undefined,
         page,
         pageSize,
       }),
@@ -94,10 +118,6 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
     }
     return Math.max(1, Math.ceil(declaredTotal / pageSize));
   })();
-
-  useEffect(() => {
-    setPage(1);
-  }, [lang, source, from, to, archived]);
 
   useEffect(() => {
     setJumpDraft(String(page));
@@ -129,8 +149,10 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
     );
   }
 
+  const filterLabelClass =
+    'block text-sm font-semibold uppercase tracking-wide text-zinc-500';
   const inputClass =
-    'rounded-xl border border-zinc-200 bg-white px-3 py-2 text-sm text-zinc-900 shadow-sm outline-none transition placeholder:text-zinc-400 focus:border-sky-400 focus:ring-2 focus:ring-sky-100';
+    'w-full min-w-[10rem] rounded-lg border border-zinc-200 bg-white px-3 py-2 text-base text-zinc-900 outline-none transition focus:border-sky-400 focus:ring-2 focus:ring-sky-100';
 
   const pageSegments = paginationSegments(page, totalPages);
 
@@ -159,7 +181,9 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
         source: source || undefined,
         from: from || undefined,
         to: to || undefined,
+        q: search || undefined,
         archived: archived || undefined,
+        tag: tag || undefined,
         pageSize,
       });
       setPage(last);
@@ -169,139 +193,178 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
   };
 
   return (
-    <div className="space-y-8">
-      <header className="space-y-2">
-        <h1 className="text-3xl font-semibold tracking-tight text-zinc-900">
-          {archived ? 'Vacancies archive' : 'Vacancies'}
+    <div className="space-y-6">
+      <section className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm">
+        <header className="border-b border-zinc-200 bg-zinc-50 px-4 py-4">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
+          {archived ? 'Архив вакансий' : 'Вакансии'}
         </h1>
-        <p className="text-sm text-zinc-600">
-          {archived ? (
-            <>
-              Vacancies marked <strong className="font-medium">archived</strong> in the database: removed from search
-              results, closed on the board, or otherwise no longer active in the main list. Filters work the same as on
-              the live list.
-            </>
-          ) : (
-            <>
-              Filter by language, source, and publication window. Leave language empty for all languages. When no
-              source filter is selected, the API mixes boards so Habr does not crowd out Remote OK / Arbeitnow (their
-              posted dates are often a bit older).{' '}
-              <Link to="/vacancies/archive" className="font-medium text-sky-700 no-underline hover:text-sky-900">
-                Open archive →
-              </Link>
-            </>
-          )}
-        </p>
-        {!archived ? (
-          <p className="text-xs text-zinc-500">
-            Sources depend on the fetcher config (<code className="rounded bg-zinc-100 px-1">FETCHER_SOURCES</code>
-            ). RemoteOK and Arbeitnow need no keys; SuperJob and Jooble require{' '}
-            <code className="rounded bg-zinc-100 px-1">SUPERJOB_API_KEY</code> /{' '}
-            <code className="rounded bg-zinc-100 px-1">JOOBLE_API_KEY</code>.
-          </p>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            <Link to="/vacancies" className="font-medium text-sky-700 no-underline hover:text-sky-900">
-              ← Back to active vacancies
-            </Link>
-          </p>
-        )}
-      </header>
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="space-y-1">
-          <label htmlFor="lang" className="block text-sm font-medium text-zinc-600">
-            Language
-          </label>
-          <select
-            id="lang"
-            value={lang}
-            onChange={(e) => setLang(e.target.value)}
-            className={inputClass}
-            disabled={langsQ.isLoading || !langsQ.data?.length}
-          >
-            {langsQ.isLoading ? (
-              <option value="">Загрузка языков…</option>
+          <p className="mt-2 text-base leading-relaxed text-zinc-600">
+            {archived ? (
+              <>
+                Вакансии со статусом <strong className="font-medium text-zinc-800">архив</strong> в базе: сняты с
+                поиска, закрыты на площадке или больше не в основном списке. Фильтры работают так же, как в активном
+                списке.
+              </>
             ) : (
               <>
-                <option value="">All languages</option>
-                {langsQ.data?.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.display_name}
-                  </option>
-                ))}
+                Фильтр по языку, источнику и дате публикации. Оставьте язык пустым — покажем все языки. Без фильтра по
+                источнику список балансирует площадки (до ~2500 свежих с каждой); выберите источник (например,
+                HeadHunter), чтобы смотреть только его.{' '}
+                <Link to="/vacancies/archive" className="font-medium text-sky-700 no-underline hover:text-sky-900">
+                  Открыть архив →
+                </Link>
               </>
             )}
-          </select>
+          </p>
+          {!archived ? (
+            <p className="mt-2 text-sm text-zinc-500">
+              Источники задаются в <code className="rounded bg-white px-1">FETCHER_SOURCES</code>. RemoteOK и Arbeitnow
+              без ключей; для SuperJob и Jooble нужны{' '}
+              <code className="rounded bg-white px-1">SUPERJOB_API_KEY</code> /{' '}
+              <code className="rounded bg-white px-1">JOOBLE_API_KEY</code>.
+            </p>
+          ) : (
+            <p className="mt-2 text-sm">
+              <Link to="/vacancies" className="font-medium text-sky-700 no-underline hover:text-sky-900">
+                ← К активным вакансиям
+              </Link>
+            </p>
+          )}
+        </header>
+        <div className="flex flex-nowrap items-end gap-3 overflow-x-auto px-4 py-4">
+          <div className="min-w-[12rem] flex-[2] shrink-0 space-y-1.5">
+            <label htmlFor="search" className={filterLabelClass}>
+              Поиск
+            </label>
+            <input
+              id="search"
+              type="search"
+              value={searchDraft}
+              onChange={(e) => setSearchDraft(e.target.value)}
+              placeholder="go удалёнка senior"
+              title="Слова через пробел — все должны встретиться. Поиск в названии, компании, городе, описании и навыках."
+              className={inputClass}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+          <div className="w-[10.5rem] shrink-0 space-y-1.5">
+            <label htmlFor="lang" className={filterLabelClass}>
+              Язык
+            </label>
+            <select
+              id="lang"
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              className={inputClass}
+              disabled={langsQ.isLoading || !langsQ.data?.length}
+            >
+              {langsQ.isLoading ? (
+                <option value="">Загрузка…</option>
+              ) : (
+                <>
+                  <option value="">Все языки</option>
+                  {langsQ.data?.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.display_name}
+                    </option>
+                  ))}
+                </>
+              )}
+            </select>
+          </div>
+          <div className="w-[10.5rem] shrink-0 space-y-1.5">
+            <label htmlFor="source" className={filterLabelClass}>
+              Источник
+            </label>
+            <select
+              id="source"
+              value={source}
+              onChange={(e) => setSource(e.target.value)}
+              className={inputClass}
+            >
+              <option value="">Все источники</option>
+              <option value="habr">Habr Career</option>
+              <option value="hh">HeadHunter (hh.ru)</option>
+              <option value="remoteok">Remote OK</option>
+              <option value="arbeitnow">Arbeitnow</option>
+              <option value="superjob">SuperJob</option>
+              <option value="jooble">Jooble</option>
+            </select>
+          </div>
+          <div className="w-[9.5rem] shrink-0 space-y-1.5">
+            <label htmlFor="from" className={filterLabelClass}>
+              С
+            </label>
+            <input
+              id="from"
+              type="date"
+              value={from}
+              onChange={(e) => setFrom(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+          <div className="w-[9.5rem] shrink-0 space-y-1.5">
+            <label htmlFor="to" className={filterLabelClass}>
+              По
+            </label>
+            <input
+              id="to"
+              type="date"
+              value={to}
+              onChange={(e) => setTo(e.target.value)}
+              className={inputClass}
+            />
+          </div>
         </div>
-        <div className="space-y-1">
-          <label htmlFor="source" className="block text-sm font-medium text-zinc-600">
-            Source
-          </label>
-          <select
-            id="source"
-            value={source}
-            onChange={(e) => setSource(e.target.value)}
-            className={inputClass}
-          >
-            <option value="">All sources</option>
-            <option value="habr">Habr Career</option>
-            <option value="hh">HeadHunter (hh.ru)</option>
-            <option value="remoteok">Remote OK</option>
-            <option value="arbeitnow">Arbeitnow</option>
-            <option value="superjob">SuperJob</option>
-            <option value="jooble">Jooble</option>
-          </select>
+        <div className="flex flex-wrap gap-2 border-t border-zinc-100 px-4 py-3">
+          <span className="w-full text-sm font-semibold uppercase tracking-wide text-zinc-500">Тег</span>
+          {VACANCY_TAG_OPTIONS.map((opt) => (
+            <button
+              key={opt.slug || 'all'}
+              type="button"
+              onClick={() => setTag(opt.slug)}
+              className={`rounded-full border px-3 py-1 text-sm font-medium transition ${
+                tag === opt.slug
+                  ? 'border-sky-500 bg-sky-50 text-sky-900'
+                  : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
         </div>
-        <div className="space-y-1">
-          <label htmlFor="from" className="block text-sm font-medium text-zinc-600">
-            From
-          </label>
-          <input
-            id="from"
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className={inputClass}
-          />
-        </div>
-        <div className="space-y-1">
-          <label htmlFor="to" className="block text-sm font-medium text-zinc-600">
-            To
-          </label>
-          <input
-            id="to"
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className={inputClass}
-          />
-        </div>
-      </div>
-      <div className="overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-sm">
-        <table className="min-w-full text-left text-sm">
-          <thead className="border-b border-zinc-200 bg-zinc-50 text-zinc-600">
+      </section>
+      <div className="w-full overflow-x-auto rounded-2xl border border-zinc-200 bg-white shadow-sm">
+        <table className="w-full min-w-[48rem] border-collapse text-left text-base">
+          <colgroup>
+            <col className="w-[38%]" />
+            <col className="w-[18%]" />
+            <col className="w-[14%]" />
+            <col className="w-[18%]" />
+            <col className="w-[12%]" />
+          </colgroup>
+          <thead className="border-b border-zinc-200 bg-zinc-50">
             <tr>
-              <th className="px-3 py-2 font-semibold">Source</th>
-              <th className="px-3 py-2 font-semibold">Lang</th>
-              <th className="px-3 py-2 font-semibold">ID</th>
-              <th className="px-3 py-2 font-semibold">Title</th>
-              <th className="px-3 py-2 font-semibold">Employer</th>
-              <th className="px-3 py-2 font-semibold">Area</th>
-              <th className="px-3 py-2 font-semibold">Salary</th>
-              <th className="px-3 py-2 font-semibold">Published</th>
+              <th className={thClass}>Вакансия</th>
+              <th className={thClass}>Компания</th>
+              <th className={thClass}>Город</th>
+              <th className={thClass}>Зарплата</th>
+              <th className={thClass}>Дата</th>
             </tr>
           </thead>
           <tbody className="text-zinc-800">
             {vacQ.isLoading && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-zinc-500">
+                <td colSpan={5} className="px-3 py-6 text-center text-zinc-500">
                   Loading…
                 </td>
               </tr>
             )}
             {vacQ.isError && (
               <tr>
-                <td colSpan={8} className="px-3 py-6 text-center text-amber-700">
+                <td colSpan={5} className="px-3 py-6 text-center text-amber-700">
                   {(vacQ.error as Error).message}
                 </td>
               </tr>
@@ -310,44 +373,47 @@ export function VacanciesPage({ archived = false }: VacanciesPageProps) {
               !vacQ.isError &&
               items.map((v) => {
                 const langs = languageCodesForRow(v);
+                const areaFull = v.area_name?.trim() || '';
+                const areaShort = formatAreaShort(areaFull, v.merged_variants);
                 return (
                 <tr key={vacancyRowKey(v)} className="border-t border-zinc-100 hover:bg-sky-50/60">
-                  <td className="px-3 py-2 text-xs uppercase text-zinc-500">{v.source}</td>
-                  <td className="px-3 py-2 text-xs text-zinc-600">
-                    {langs.length === 0 ? (
-                      '—'
-                    ) : (
-                      <ul className="m-0 list-none space-y-0.5 p-0">
-                        {langs.map((code) => (
-                          <li key={code}>{code}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </td>
-                  <td className="px-3 py-2 font-mono text-xs text-zinc-600">
-                    {v.external_id || v.id}
-                    {v.merged_variants != null && v.merged_variants > 1 ? (
-                      <span className="ml-1 block font-sans text-[10px] font-normal normal-case text-zinc-400">
-                        ({v.merged_variants} городов)
-                      </span>
-                    ) : null}
-                  </td>
-                  <td className="px-3 py-2">
+                  <td className={tdClass}>
                     <Link
                       to="/vacancies/$source/$externalId"
                       params={{ source: v.source, externalId: v.external_id }}
-                      className="font-medium text-sky-700 no-underline hover:text-sky-900"
+                      className="line-clamp-2 text-base font-medium leading-snug text-sky-700 no-underline hover:text-sky-900"
+                      title={v.name}
                     >
                       {v.name}
                     </Link>
+                    {(v.tags?.length ?? 0) > 0 || classifyVacancyRole(v.name) ? (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                        <RoleBadge title={v.name} />
+                        <VacancyTags tags={v.tags} compact short max={5} />
+                      </div>
+                    ) : null}
+                    <p className="mt-1 text-xs leading-snug text-zinc-500">
+                      <span className="uppercase">{v.source}</span>
+                      {langs.length > 0 ? ` · ${langs.join(', ')}` : ''}
+                    </p>
                   </td>
-                  <td className="px-3 py-2 text-zinc-700">{v.company_name ?? v.employer_name ?? '—'}</td>
-                  <td className="max-w-[14rem] whitespace-pre-wrap break-words px-3 py-2 text-zinc-700">
-                    {v.area_name ?? '—'}
+                  <td
+                    className={`${tdNowrapClass} max-w-[12rem] truncate text-zinc-700`}
+                    title={v.company_name ?? v.employer_name ?? undefined}
+                  >
+                    {v.company_name ?? v.employer_name ?? '—'}
                   </td>
-                  <td className="px-3 py-2 text-zinc-700">{formatSalary(v)}</td>
-                  <td className="px-3 py-2 text-xs text-zinc-500">
-                    {v.published_at?.slice(0, 10) ?? '—'}
+                  <td
+                    className={`${tdNowrapClass} max-w-[9rem] truncate text-zinc-700`}
+                    title={areaFull || undefined}
+                  >
+                    {areaShort}
+                  </td>
+                  <td className={tdSalaryClass} title={formatSalary(v)}>
+                    {formatSalary(v)}
+                  </td>
+                  <td className={`${tdNowrapClass} text-sm text-zinc-600`}>
+                    {formatPublishedAt(v.published_at)}
                   </td>
                 </tr>
               );
@@ -485,4 +551,44 @@ function formatSalary(v: VacancyRow) {
 
 function fmtMoney(v: number) {
   return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(v);
+}
+
+/** First city; if more — "Москва +31" (full list in `title` on hover). */
+function formatAreaShort(area: string, mergedVariants?: number): string {
+  if (!area) return '—';
+  const cities = area
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (cities.length === 0) return '—';
+  if (cities.length === 1) return cities[0]!;
+  const extra = (mergedVariants ?? cities.length) - 1;
+  return extra > 0 ? `${cities[0]} +${extra}` : cities[0]!;
+}
+
+function formatPublishedAt(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+const roleBadgeClass: Record<string, string> = {
+  frontend: 'border-violet-200 bg-violet-50 text-violet-800',
+  backend: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+  fullstack: 'border-sky-200 bg-sky-50 text-sky-800',
+};
+
+function RoleBadge({ title }: { title: string }) {
+  const role = classifyVacancyRole(title);
+  if (!role) {
+    return null;
+  }
+  return (
+    <span
+      className={`inline-block rounded-md border px-2 py-0.5 text-sm font-medium ${roleBadgeClass[role] ?? ''}`}
+    >
+      {vacancyRoleLabel[role]}
+    </span>
+  );
 }

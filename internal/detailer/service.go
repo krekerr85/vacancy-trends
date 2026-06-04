@@ -79,14 +79,15 @@ func (s *Service) Handle(ctx context.Context, body []byte) error {
 			skills = append(skills, ks.Name)
 		}
 	}
+	exp, emp, sched := hhclient.VacancyMetaIDs(detail)
 	upsert := domain.VacancyUpsert{
 		ID:          id,
 		Name:        detail.Name,
 		EmployerID:  eidPtr,
 		AreaID:      areaPtr,
-		Experience:  hhclient.ExperienceID(detail.Experience),
-		Employment:  hhclient.EmploymentID(detail.Employment),
-		Schedule:    hhclient.ScheduleID(detail.Schedule),
+		Experience:  exp,
+		Employment:  emp,
+		Schedule:    sched,
 		SalaryFrom:  sf,
 		SalaryTo:    st,
 		SalaryCur:   scur,

@@ -312,10 +312,12 @@ type VacancyDetail struct {
 	URL         string          `json:"alternate_url"`
 	Employer    json.RawMessage `json:"employer"`
 	Area        json.RawMessage `json:"area"`
-	Experience  json.RawMessage `json:"experience"`
-	Employment  json.RawMessage `json:"employment"`
-	Schedule    json.RawMessage `json:"schedule"`
-	Salary      json.RawMessage `json:"salary"`
+	Experience     json.RawMessage `json:"experience"`
+	Employment     json.RawMessage `json:"employment"`
+	Schedule       json.RawMessage `json:"schedule"`
+	EmploymentForm json.RawMessage `json:"employment_form"`
+	WorkFormat     json.RawMessage `json:"work_format"`
+	Salary         json.RawMessage `json:"salary"`
 	KeySkills   []struct {
 		Name string `json:"name"`
 	} `json:"key_skills"`
@@ -372,27 +374,105 @@ func AreaID(raw json.RawMessage) (int, bool) {
 }
 
 func ExperienceID(raw json.RawMessage) string {
-	var m struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &m)
-	return m.ID
+	return dictionaryID(raw)
 }
 
 func EmploymentID(raw json.RawMessage) string {
-	var m struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &m)
-	return m.ID
+	return dictionaryID(raw)
 }
 
 func ScheduleID(raw json.RawMessage) string {
+	return dictionaryID(raw)
+}
+
+// DictionaryName returns the Russian display name from hh.ru dictionary JSON (schedule, employment, etc.).
+func DictionaryName(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ""
+	}
+	if n := strings.TrimSpace(m.Name); n != "" {
+		return n
+	}
+	return strings.TrimSpace(m.ID)
+}
+
+func dictionaryID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
 	var m struct {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	return m.ID
+	return strings.TrimSpace(m.ID)
+}
+
+// VacancyMetaIDs returns experience, employment, schedule ids for storage (hh.ru detail API).
+func VacancyMetaIDs(d *VacancyDetail) (experience, employment, schedule string) {
+	if d == nil {
+		return "", "", ""
+	}
+	experience = ExperienceID(d.Experience)
+	employment = EmploymentID(d.Employment)
+	if employment == "" {
+		employment = EmploymentFormID(d.EmploymentForm)
+	}
+	schedule = ScheduleID(d.Schedule)
+	if schedule == "" {
+		schedule = WorkFormatSchedule(d.WorkFormat)
+	}
+	return experience, employment, schedule
+}
+
+// EmploymentFormID reads employment_form.id (new hh.ru API field).
+func EmploymentFormID(raw json.RawMessage) string {
+	id := dictionaryID(raw)
+	if id == "" {
+		return ""
+	}
+	switch strings.ToUpper(id) {
+	case "FULL":
+		return "full"
+	case "PART":
+		return "part"
+	case "PROJECT":
+		return "project"
+	case "PROBATION":
+		return "probation"
+	default:
+		return strings.ToLower(id)
+	}
+}
+
+// WorkFormatSchedule maps work_format[] to legacy schedule ids used in tags.
+func WorkFormatSchedule(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var items []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return ""
+	}
+	for _, it := range items {
+		switch strings.ToUpper(strings.TrimSpace(it.ID)) {
+		case "REMOTE":
+			return "remote"
+		case "HYBRID":
+			return "hybrid"
+		case "ON_SITE":
+			return "fullDay"
+		}
+	}
+	return ""
 }
 
 type SalaryParsed struct {

@@ -26,8 +26,8 @@ fetcher:
   image:
     repository: hhru-parser-fetcher
     tag: latest
-  # Every 5 hours (UTC). Uses today's UTC window; pair with one-off backfill: fetcher -from YYYY-MM-DD -to YYYY-MM-DD
-  schedule: "0 */5 * * *"
+  # Every 6 hours (UTC). Run backfill-month once after deploy; then -today keeps the DB current.
+  schedule: "0 */6 * * *"
   args:
     - "-today"
   resources: {}
